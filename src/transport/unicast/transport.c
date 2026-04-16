@@ -34,6 +34,7 @@ z_result_t _z_unicast_transport_create(_z_transport_t *zt, _z_link_t *zl,
     zt->_type = _Z_TRANSPORT_NONE;
     _z_transport_unicast_t *ztu = &zt->_transport._unicast;
     memset(ztu, 0, sizeof(_z_transport_unicast_t));
+    _z_atomic_bool_init(&ztu->_common._tx_ready, false);
 
 // Initialize batching data
 #if Z_FEATURE_BATCHING == 1
@@ -76,6 +77,8 @@ z_result_t _z_unicast_transport_create(_z_transport_t *zt, _z_link_t *zl,
     ztu->_peers = _z_transport_peer_unicast_slist_new();
     ztu->_pending_peers = _z_pending_peers_null();
     zt->_type = _Z_TRANSPORT_UNICAST_TYPE;
+    // Mark TX as ready only after all init is complete
+    _z_atomic_bool_init(&ztu->_common._tx_ready, true);
     return _Z_RES_OK;
 }
 
