@@ -33,8 +33,11 @@ z_result_t _z_unicast_transport_create(_z_transport_t *zt, _z_link_t *zl,
                                        _z_transport_unicast_establish_param_t *param) {
     zt->_type = _Z_TRANSPORT_NONE;
     _z_transport_unicast_t *ztu = &zt->_transport._unicast;
-    memset(ztu, 0, sizeof(_z_transport_unicast_t));
-    _z_atomic_bool_init(&ztu->_common._tx_ready, false);
+    bool init_mutex = ztu->_common._state != _Z_TRANSPORT_STATE_RECONNECTING;
+    if (init_mutex) {
+        memset(ztu, 0, sizeof(*ztu));
+        _z_atomic_bool_init(&ztu->_common._tx_ready, false);
+    }
 
 // Initialize batching data
 #if Z_FEATURE_BATCHING == 1
@@ -43,9 +46,10 @@ z_result_t _z_unicast_transport_create(_z_transport_t *zt, _z_link_t *zl,
 #endif
 
 #if Z_FEATURE_MULTI_THREAD == 1
-    // Initialize the mutexes
-    _Z_RETURN_IF_ERR(_z_mutex_init(&ztu->_common._mutex_tx));
-    _Z_CLEAN_RETURN_IF_ERR(_z_mutex_rec_init(&ztu->_common._mutex_peer), _z_mutex_drop(&ztu->_common._mutex_tx));
+    if (init_mutex) {
+        _Z_RETURN_IF_ERR(_z_mutex_init(&ztu->_common._mutex_tx));
+        _Z_CLEAN_RETURN_IF_ERR(_z_mutex_rec_init(&ztu->_common._mutex_peer), _z_mutex_drop(&ztu->_common._mutex_tx));
+    }
 #endif  // Z_FEATURE_MULTI_THREAD == 1
 
     // Initialize the read and write buffers
@@ -59,7 +63,14 @@ z_result_t _z_unicast_transport_create(_z_transport_t *zt, _z_link_t *zl,
     // Check if a buffer failed to allocate
     if ((_z_wbuf_capacity(&ztu->_common._wbuf) != wbuf_size) || (_z_zbuf_capacity(&ztu->_common._zbuf) != zbuf_size)) {
         _Z_ERROR("Not enough memory to allocate transport buffers!");
-        _z_transport_common_clear(&ztu->_common);
+        _z_wbuf_clear(&ztu->_common._wbuf);
+        _z_zbuf_clear(&ztu->_common._zbuf);
+#if Z_FEATURE_MULTI_THREAD == 1
+        if (init_mutex) {
+            _z_mutex_rec_drop(&ztu->_common._mutex_peer);
+            _z_mutex_drop(&ztu->_common._mutex_tx);
+        }
+#endif
         _Z_ERROR_RETURN(_Z_ERR_SYSTEM_OUT_OF_MEMORY);
     }
     // Set default SN resolution
