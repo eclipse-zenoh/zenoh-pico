@@ -89,7 +89,7 @@ z_result_t _z_unicast_transport_create(_z_transport_t *zt, _z_link_t *zl,
     ztu->_pending_peers = _z_pending_peers_null();
     zt->_type = _Z_TRANSPORT_UNICAST_TYPE;
     // Mark TX as ready only after all init is complete
-    _z_atomic_bool_init(&ztu->_common._tx_ready, true);
+    _z_atomic_bool_store(&ztu->_common._tx_ready, true, _z_memory_order_release);
     return _Z_RES_OK;
 }
 
