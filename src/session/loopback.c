@@ -135,8 +135,9 @@ z_result_t _z_session_deliver_query_locally(_z_session_t *zn, const _z_keyexpr_t
     _z_encoding_t encoding2 = encoding == NULL ? _z_encoding_null() : _z_encoding_steal(encoding);
 
     _z_zenoh_message_t msg;
-    _z_n_msg_make_query(&msg, &wireexpr, &parameters2, qid, Z_RELIABILITY_DEFAULT, consolidation, &payload2, &encoding2,
-                        timeout_ms, &attachment2, qos, source_info, implicit_anyke);
+    _z_n_msg_make_query(&msg, &wireexpr, &parameters2, qid, Z_RELIABILITY_DEFAULT, Z_QUERY_TARGET_BEST_MATCHING,
+                        consolidation, &payload2, &encoding2, timeout_ms, &attachment2, qos, source_info,
+                        implicit_anyke);
 
     return _z_handle_network_message(transport, &msg, NULL);
 }
