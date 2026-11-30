@@ -180,9 +180,10 @@ void _z_n_msg_make_declare(_z_network_message_t *msg, _z_declaration_t declarati
 }
 
 void _z_n_msg_make_query(_z_zenoh_message_t *msg, const _z_wireexpr_t *key, const _z_slice_t *parameters, _z_zint_t qid,
-                         z_reliability_t reliability, z_consolidation_mode_t consolidation, const _z_bytes_t *payload,
-                         const _z_encoding_t *encoding, uint64_t timeout_ms, const _z_bytes_t *attachment,
-                         _z_n_qos_t qos, const _z_source_info_t *source_info, bool implicit_anyke) {
+                         z_reliability_t reliability, z_query_target_t target, z_consolidation_mode_t consolidation,
+                         const _z_bytes_t *payload, const _z_encoding_t *encoding, uint64_t timeout_ms,
+                         const _z_bytes_t *attachment, _z_n_qos_t qos, const _z_source_info_t *source_info,
+                         bool implicit_anyke) {
     msg->_tag = _Z_N_REQUEST;
     msg->_reliability = reliability;
     msg->_body._request._tag = _Z_REQUEST_QUERY;
@@ -197,7 +198,7 @@ void _z_n_msg_make_query(_z_zenoh_message_t *msg, const _z_wireexpr_t *key, cons
     msg->_body._request._body._query._ext_attachment = (attachment == NULL) ? _z_bytes_null() : *attachment;
     msg->_body._request._ext_budget = 0;
     msg->_body._request._ext_qos = qos;
-    msg->_body._request._ext_target = Z_QUERY_TARGET_BEST_MATCHING;
+    msg->_body._request._ext_target = target;
     msg->_body._request._ext_timeout_ms = timeout_ms;
     msg->_body._request._ext_timestamp = _z_timestamp_null();
 }
