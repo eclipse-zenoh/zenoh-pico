@@ -1660,7 +1660,9 @@ const z_loaned_string_array_t *zp_hello_locators(const z_loaned_hello_t *hello);
  *   locators_out: An uninitialized memory location where :c:type:`z_owned_string_array_t` will be constructed.
  */
 void z_hello_locators(const z_loaned_hello_t *hello, z_owned_string_array_t *locators_out);
+#endif
 
+#if Z_FEATURE_SCOUTING == 1 || Z_FEATURE_CONNECTIVITY == 1
 /**
  * Constructs a non-owned non-null-terminated string from the kind of zenoh entity.
  *
@@ -1674,7 +1676,9 @@ void z_hello_locators(const z_loaned_hello_t *hello, z_owned_string_array_t *loc
  *   ``0`` in case of success, ``negative value`` otherwise.
  */
 z_result_t z_whatami_to_view_string(z_whatami_t whatami, z_view_string_t *str_out);
+#endif
 
+#if Z_FEATURE_SCOUTING == 1
 /************* Primitives **************/
 
 /**
