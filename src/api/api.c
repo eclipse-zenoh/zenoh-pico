@@ -775,7 +775,9 @@ const z_loaned_string_array_t *zp_hello_locators(const z_loaned_hello_t *hello) 
 void z_hello_locators(const z_loaned_hello_t *hello, z_owned_string_array_t *locators_out) {
     z_string_array_clone(locators_out, &hello->_locators);
 }
+#endif
 
+#if Z_FEATURE_SCOUTING == 1 || Z_FEATURE_CONNECTIVITY == 1
 static const char *WHAT_AM_I_TO_STRING_MAP[8] = {
     "Other",              // 0
     "Router",             // 0b1
@@ -797,7 +799,9 @@ z_result_t z_whatami_to_view_string(z_whatami_t whatami, z_view_string_t *str_ou
     }
     return _Z_RES_OK;
 }
+#endif
 
+#if Z_FEATURE_SCOUTING == 1
 typedef struct __z_hello_handler_wrapper_t {
     z_closure_hello_callback_t user_call;
     void *ctx;
