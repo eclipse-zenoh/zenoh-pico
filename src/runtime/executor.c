@@ -14,6 +14,24 @@
 
 #include "zenoh-pico/runtime/executor.h"
 
+// Count seconds first, then add the remaining milliseconds to avoid 32-bit overflow in zp_clock_elapsed_ms_since()
+static uint64_t _z_executor_ms_since(const z_clock_t *t, const z_clock_t *epoch) {
+    unsigned long secs = zp_clock_elapsed_s_since((z_clock_t *)t, (z_clock_t *)epoch);
+    if (secs > 0) {
+        secs--;  // the whole-second count may overshoot by one; the remainder below absorbs it
+    }
+    z_clock_t base = *epoch;
+    z_clock_advance_s(&base, secs);
+    return (uint64_t)secs * 1000u + (uint64_t)zp_clock_elapsed_ms_since((z_clock_t *)t, &base);
+}
+
+static z_clock_t _z_executor_epoch_plus_ms(const z_clock_t *epoch, uint64_t ms) {
+    z_clock_t t = *epoch;
+    z_clock_advance_s(&t, (unsigned long)(ms / 1000u));
+    z_clock_advance_ms(&t, (unsigned long)(ms % 1000u));
+    return t;
+}
+
 _z_fut_handle_t _z_executor_spawn(_z_executor_t *executor, _z_fut_t *fut) {
     _z_fut_data_t fut_data;
     _z_fut_move(&fut_data._fut, fut);
@@ -46,8 +64,7 @@ _z_executor_status_t _z_executor_get_status(const _z_executor_t *executor) {
         z_clock_t now = z_clock_now();
         uint64_t wake_up_time_ms = _z_fut_schedule_get_wake_up_time_ms(
             _z_fut_data_hmap_const_at(&executor->_tasks, *sleeping_idx_ptr)->val._schedule);
-        z_clock_t wake_up_time = executor->_epoch;
-        z_clock_advance_ms(&wake_up_time, (unsigned long)wake_up_time_ms);
+        z_clock_t wake_up_time = _z_executor_epoch_plus_ms(&executor->_epoch, wake_up_time_ms);
         if (zp_clock_elapsed_ms_since(&now, &wake_up_time) > 0) {
             result.status = _Z_EXECUTOR_STATE_READY_TO_EXECUTE_TASK;
         } else {
@@ -68,8 +85,7 @@ _z_executor_status_t _z_executor_get_next_fut(_z_executor_t *executor, _z_fut_da
         z_clock_t now = z_clock_now();
         uint64_t wake_up_time_ms = _z_fut_schedule_get_wake_up_time_ms(
             _z_fut_data_hmap_const_at(&executor->_tasks, *sleeping_idx_ptr)->val._schedule);
-        z_clock_t wake_up_time = executor->_epoch;
-        z_clock_advance_ms(&wake_up_time, (unsigned long)wake_up_time_ms);
+        z_clock_t wake_up_time = _z_executor_epoch_plus_ms(&executor->_epoch, wake_up_time_ms);
         if (zp_clock_elapsed_ms_since(&now, &wake_up_time) > 0) {
             // The sleeping task is ready to execute
             _z_fut_data_hmap_iter_t sleeping_idx = 0;
@@ -133,7 +149,7 @@ _z_executor_status_t _z_executor_spin(_z_executor_t *executor) {
     } else if (fn_result._status == _Z_FUT_STATUS_SLEEPING) {
         // The task is sleeping, we should move it to the sleeping task queue with the wake-up time.
         fut_data->_schedule =
-            _z_fut_schedule_sleeping((uint64_t)zp_clock_elapsed_ms_since(&fn_result._wake_up_time, &executor->_epoch));
+            _z_fut_schedule_sleeping(_z_executor_ms_since(&fn_result._wake_up_time, &executor->_epoch));
         // can't fail since we have enough capacity for all tasks in the hashmap
         _z_sleeping_fut_pqueue_push(&executor->_sleeping_tasks, &fut_idx);
     } else if (fn_result._status == _Z_FUT_STATUS_READY) {
