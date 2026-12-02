@@ -52,6 +52,22 @@ static _z_fut_fn_result_t fn_reschedule_timed(void *arg, _z_executor_t *ex) {
     return (_z_fut_fn_result_t){._status = _Z_FUT_STATUS_READY};
 }
 
+// Sleeps once until the absolute time in `far_wake_arg_t`, finishes on second call
+typedef struct {
+    test_arg_t base;
+    z_clock_t wake;
+} far_wake_arg_t;
+
+static _z_fut_fn_result_t fn_reschedule_far(void *arg, _z_executor_t *ex) {
+    (void)ex;
+    far_wake_arg_t *a = (far_wake_arg_t *)arg;
+    a->base.call_count++;
+    if (a->base.call_count == 1) {
+        return (_z_fut_fn_result_t){._status = _Z_FUT_STATUS_SLEEPING, ._wake_up_time = a->wake};
+    }
+    return (_z_fut_fn_result_t){._status = _Z_FUT_STATUS_READY};
+}
+
 // Reschedules without wake_up_time (goes back to regular deque), finishes on second call
 static _z_fut_fn_result_t fn_reschedule_deque(void *arg, _z_executor_t *ex) {
     (void)ex;
@@ -179,6 +195,47 @@ static void test_timed_reschedule(void) {
     assert(r.status == _Z_EXECUTOR_STATE_NO_TASKS);
 
     _z_executor_destroy(&ex);
+}
+
+// A wake-up time more than 2^32 ms past the epoch must survive the round trip through the
+// executor's ms-since-epoch schedule: the task stays asleep and the reported next wake-up
+// is still that far away (with a 32-bit wrap it would look due immediately).
+static void test_far_wake_up_time(void) {
+    printf("Test: wake-up time beyond 2^32 ms keeps the task asleep\n");
+    _z_executor_t ex = _z_executor_new();
+    far_wake_arg_t arg = {0};
+
+    // 2^32 ms = 4294967 s + 296 ms; add a sub-second part on top.
+    const unsigned long far_s = 4294967UL;
+    const unsigned long far_ms = 296UL + 700UL;
+    arg.wake = z_clock_now();
+    z_clock_advance_s(&arg.wake, far_s);
+    z_clock_advance_ms(&arg.wake, far_ms);
+
+    _z_fut_t fut = _z_fut_new(&arg, fn_reschedule_far, destroy_fn);
+    _z_fut_handle_t h = _z_executor_spawn(&ex, &fut);
+    assert(!_z_fut_handle_is_null(h));
+
+    _z_executor_status_t r = _z_executor_spin(&ex);
+    assert(r.status == _Z_EXECUTOR_STATE_SHOULD_WAIT);
+    assert(arg.base.call_count == 1);
+    assert(_z_executor_get_fut_status(&ex, &h) == _Z_FUT_STATUS_SLEEPING);
+
+    // Still asleep, and the next wake-up is reported ~2^32 ms ahead (to within a second).
+    assert(_z_executor_get_status(&ex).status == _Z_EXECUTOR_STATE_SHOULD_WAIT);
+    z_clock_t now = z_clock_now();
+    unsigned long ahead_s = zp_clock_elapsed_s_since(&r.next_wake_up_time, &now);
+    assert(ahead_s >= far_s - 1 && ahead_s <= far_s + 1);
+    // The sub-second part must not be lost: the wake-up is at most 1 ms before the requested time.
+    assert(zp_clock_elapsed_ms_since(&arg.wake, &r.next_wake_up_time) <= 1);
+    assert(zp_clock_elapsed_s_since(&r.next_wake_up_time, &arg.wake) == 0);
+
+    r = _z_executor_spin(&ex);
+    assert(r.status == _Z_EXECUTOR_STATE_SHOULD_WAIT);
+    assert(arg.base.call_count == 1);
+
+    _z_executor_destroy(&ex);
+    assert(arg.base.destroyed == true);
 }
 
 // A future returning RUNNING is re-queued in the regular deque.
@@ -490,6 +547,7 @@ int main(void) {
     test_spin_empty();
     test_spawn_with_handle_status_transitions();
     test_timed_reschedule();
+    test_far_wake_up_time();
     test_deque_reschedule();
     test_cancel_before_spin();
     test_cancel_after_finish();

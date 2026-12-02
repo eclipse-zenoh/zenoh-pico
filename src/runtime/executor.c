@@ -14,20 +14,14 @@
 
 #include "zenoh-pico/runtime/executor.h"
 
-// The executor stores wake-up times as milliseconds since its epoch. zp_clock_elapsed_ms_since()
-// returns `unsigned long`, which is 32 bits on ESP32 / RV32 (and other 32-bit targets): its signed
-// intermediate goes negative at 2^31 ms (24.9 days after z_open) and the result wraps at 2^32 ms, after
-// which every sleeping task looks due and the executor spins. Count whole seconds (32-bit safe for 136
-// years) and add the sub-second remainder, so the stored value is a true 64-bit offset.
+// Count seconds first, then add the remaining milliseconds to avoid 32-bit overflow in zp_clock_elapsed_ms_since()
 static uint64_t _z_executor_ms_since(const z_clock_t *t, const z_clock_t *epoch) {
-    z_clock_t base = *epoch;
-    unsigned long secs = zp_clock_elapsed_s_since((z_clock_t *)t, &base);
-    z_clock_advance_s(&base, secs);
-    if (secs > 0 && zp_clock_elapsed_ms_since(&base, (z_clock_t *)t) > 0) {
-        secs--;  // whole-second count overshot because of the sub-second part
-        base = *epoch;
-        z_clock_advance_s(&base, secs);
+    unsigned long secs = zp_clock_elapsed_s_since((z_clock_t *)t, (z_clock_t *)epoch);
+    if (secs > 0) {
+        secs--;  // the whole-second count may overshoot by one; the remainder below absorbs it
     }
+    z_clock_t base = *epoch;
+    z_clock_advance_s(&base, secs);
     return (uint64_t)secs * 1000u + (uint64_t)zp_clock_elapsed_ms_since((z_clock_t *)t, &base);
 }
 
