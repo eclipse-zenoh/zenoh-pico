@@ -197,10 +197,12 @@ z_result_t _z_transport_peer_unicast_add(_z_transport_unicast_t *ztu, _z_transpo
 
     _z_transport_peer_mutex_lock(&ztu->_common);
     // Create peer
-    ztu->_peers = _z_transport_peer_unicast_slist_push_empty(ztu->_peers);
-    if (ztu->_peers == NULL) {
+    _z_transport_peer_unicast_slist_t *head = _z_transport_peer_unicast_slist_push_empty(ztu->_peers);
+    if (head == ztu->_peers) {
+        _z_transport_peer_mutex_unlock(&ztu->_common);
         _Z_ERROR_RETURN(_Z_ERR_SYSTEM_OUT_OF_MEMORY);
     }
+    ztu->_peers = head;
     // Fill peer data
     _z_transport_peer_unicast_t *peer = _z_transport_peer_unicast_slist_value(ztu->_peers);
     peer->flow_state = _Z_FLOW_STATE_INACTIVE;
