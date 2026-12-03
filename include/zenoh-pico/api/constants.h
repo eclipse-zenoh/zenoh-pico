@@ -283,7 +283,7 @@ typedef enum {
  * Enumerators:
  *   Z_REPLY_KEYEXPR_ANY: Accept replies on any key expression.
  *   Z_REPLY_KEYEXPR_MATCHING_QUERY: Accept replies only to intersecting key expressions intersecting with query's own
- * key expression.
+ *     key expression.
  */
 typedef enum z_reply_keyexpr_t {
     Z_REPLY_KEYEXPR_ANY = 0,

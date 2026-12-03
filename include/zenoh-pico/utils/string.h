@@ -95,16 +95,16 @@ bool _z_str_parse_bool(const char *s, bool *out);
 
 void *_z_memmem(const void *haystack, size_t haystack_len, const void *needle, size_t needle_len);
 
-/*
+/**
  * Safely copies a block of memory into a destination buffer at a given offset, if bounds allow.
  *
  * Parameters:
- *   dest       - Pointer to the destination buffer.
- *   dest_len   - Total size of the destination buffer.
- *   offset     - Pointer to the current write offset; may be NULL to use offset 0 without updating, otherwise will be
- * updated if the copy succeeds.
- *   src        - Pointer to the source data.
- *   len        - Number of bytes to copy.
+ *   dest: Pointer to the destination buffer.
+ *   dest_len: Total size of the destination buffer.
+ *   offset: Pointer to the current write offset; may be NULL to use offset 0 without updating, otherwise will be
+ *     updated if the copy succeeds.
+ *   src: Pointer to the source data.
+ *   len: Number of bytes to copy.
  *
  * Returns:
  *   true  - If the copy succeeds (bounds are respected and pointers are valid).
