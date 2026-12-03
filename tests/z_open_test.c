@@ -28,6 +28,8 @@
 #include "zenoh-pico/api/macros.h"
 #include "zenoh-pico/api/primitives.h"
 #include "zenoh-pico/net/session.h"
+#include "zenoh-pico/session/interest.h"
+#include "zenoh-pico/session/utils.h"
 #include "zenoh-pico/transport/transport.h"
 
 #define OPEN_TEST_UNUSED_LOCATOR_1 "tcp/127.0.0.1:18101"
@@ -621,7 +623,28 @@ static void test_open_late_joining_endpoint(void) {
 }
 #endif
 
+#if Z_FEATURE_INTEREST == 1
+static void test_client_disconnect_clears_remote_declarations(void) {
+    printf("Running test_client_disconnect_clears_remote_declarations() ...\n");
+
+    _z_session_t session = {0};
+    const _z_id_t zid = {.id = {1}};
+    ASSERT_OK(_z_session_init(&session, &zid));
+    _z_transport_peer_common_t router = {0};
+    _z_wireexpr_t key = {._suffix = _z_string_alias_str("test/sub")};
+    _z_n_msg_declare_t declare = {._decl = _z_make_decl_subscriber(&key, 1)};
+    ASSERT_OK(_z_interest_process_declares(&session, &declare, &router));
+    ASSERT_TRUE(_z_declare_data_slist_len(session._remote_declares) == 1);
+    _z_interest_peer_disconnected(&session, &router);
+    ASSERT_TRUE(_z_declare_data_slist_is_empty(session._remote_declares));
+    _z_session_clear(&session);
+}
+#endif
+
 int main(void) {
+#if Z_FEATURE_INTEREST == 1
+    test_client_disconnect_clears_remote_declarations();
+#endif
 #if defined(Z_FEATURE_UNSTABLE_API)
     test_open_timeout_single_locator();
     test_open_client_connect_exit_on_failure_false_still_requires_transport();
