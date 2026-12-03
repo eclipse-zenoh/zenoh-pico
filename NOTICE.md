@@ -38,3 +38,9 @@ The project maintains the following source code repositories:
 
 *To be completed...*
 
+### tiny_sha3
+
+The optional username/password client uses code adapted from tiny_sha3
+(https://github.com/mjosaarinen/tiny_sha3/tree/dcbb3192047c2a721f5f851db591871d428036a9).
+It is distributed under the MIT license reproduced in
+`src/transport/unicast/usrpwd.c`.
