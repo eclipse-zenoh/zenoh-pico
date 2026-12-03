@@ -28,7 +28,7 @@ extern "C" {
 /**
  * A single-linked list. Elements are stored as pointers.
  *
- *  Members:
+ * Members:
  *   void *lal: The pointer to the inner value.
  *   struct z_list *tail: A pointer to the next element in the list.
  */
@@ -103,7 +103,7 @@ void _z_list_free(_z_list_t **xs, z_element_free_f f_f);
 /**
  * A single-linked list. Elements are stored as value.
  *
- *  Members:
+ * Members:
  *   _z_slist_node_t *data: Pointer to internal data
  */
 

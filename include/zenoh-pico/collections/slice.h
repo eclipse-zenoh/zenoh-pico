@@ -55,7 +55,7 @@ _z_delete_context_t _z_delete_context_static(void);
  * Members:
  *   size_t len: The length of the bytes array.
  *   uint8_t *start: A pointer to the bytes array.
- *   _z_delete_context_t delete_context - context used to delete the data.
+ *   _z_delete_context_t _delete_context: Context used to delete the data.
  */
 typedef struct {
     size_t len;
