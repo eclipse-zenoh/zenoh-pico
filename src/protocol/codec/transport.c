@@ -178,10 +178,62 @@ z_result_t _z_join_decode(_z_t_msg_join_t *msg, _z_zbuf_t *zbf, uint8_t header) 
     return ret;
 }
 
+#if Z_FEATURE_AUTH_USRPWD == 1
+#define _Z_MSG_EXT_ID_AUTH (0x03 | _Z_MSG_EXT_ENC_ZBUF)
+
+typedef struct {
+    uint8_t expected;
+    bool found;
+    uint64_t nonce;
+} _z_usrpwd_decode_t;
+
+static z_result_t _z_decode_usrpwd_ext(_z_msg_ext_t *ext, void *ctx) {
+    _z_usrpwd_decode_t *state = (_z_usrpwd_decode_t *)ctx;
+    if (_Z_EXT_ID(ext->_header) != _Z_MSG_EXT_ID_USRPWD) {
+        return _Z_MSG_EXT_IS_MANDATORY(ext->_header) ? _Z_ERR_MESSAGE_EXTENSION_MANDATORY_AND_UNKNOWN : _Z_RES_OK;
+    }
+    if (ext->_header != state->expected || state->found) {
+        return _Z_ERR_MESSAGE_DESERIALIZATION_FAILED;
+    }
+    state->found = true;
+    if (_Z_EXT_ENC(ext->_header) == _Z_MSG_EXT_ENC_ZINT) {
+        state->nonce = ext->_body._zint._val;
+    }
+    return _Z_RES_OK;
+}
+
+static z_result_t _z_decode_usrpwd(const _z_slice_t *auth, _z_usrpwd_decode_t *state, bool *found) {
+    if (*found) {
+        return _Z_ERR_MESSAGE_DESERIALIZATION_FAILED;
+    }
+    if (_z_slice_is_empty(auth)) {
+        return _Z_RES_OK;
+    }
+    _z_zbuf_t nested = _z_slice_as_zbuf(*auth);
+    _Z_RETURN_IF_ERR(_z_msg_ext_decode_iter(&nested, _z_decode_usrpwd_ext, state));
+    if (_z_zbuf_len(&nested) != 0) {
+        return _Z_ERR_MESSAGE_DESERIALIZATION_FAILED;
+    }
+    *found = state->found;
+    return _Z_RES_OK;
+}
+
+static z_result_t _z_encode_usrpwd(_z_wbuf_t *wbf, const _z_slice_t *auth) {
+    _Z_RETURN_IF_ERR(_z_uint8_encode(wbf, _Z_MSG_EXT_ID_AUTH));
+    return _z_slice_encode(wbf, auth);
+}
+#endif
+
 /*------------------ Init Message ------------------*/
 z_result_t _z_init_encode(_z_wbuf_t *wbf, uint8_t header, const _z_t_msg_init_t *msg) {
     _Z_DEBUG("Encoding _Z_MID_T_INIT");
     z_result_t ret = _Z_RES_OK;
+#if Z_FEATURE_AUTH_USRPWD == 1
+    bool has_auth = msg->_has_usrpwd;
+#else
+    const bool has_auth = false;
+#endif
+    _ZP_UNUSED(has_auth);
 
     _Z_RETURN_IF_ERR(_z_wbuf_write(wbf, msg->_version))
 
@@ -206,7 +258,7 @@ z_result_t _z_init_encode(_z_wbuf_t *wbf, uint8_t header, const _z_t_msg_init_t 
 #if Z_FEATURE_FRAGMENTATION == 1
     if (msg->_patch != _Z_NO_PATCH) {
         if (_Z_HAS_FLAG(header, _Z_FLAG_T_Z)) {
-            _Z_RETURN_IF_ERR(_z_uint8_encode(wbf, _Z_MSG_EXT_ID_JOIN_PATCH));
+            _Z_RETURN_IF_ERR(_z_uint8_encode(wbf, _Z_MSG_EXT_ID_INIT_PATCH | _Z_MSG_EXT_MORE(has_auth)));
             _Z_RETURN_IF_ERR(_z_zint64_encode(wbf, msg->_patch));
         } else {
             _Z_DEBUG("Attempted to serialize Patch extension, but the header extension flag was unset");
@@ -215,17 +267,46 @@ z_result_t _z_init_encode(_z_wbuf_t *wbf, uint8_t header, const _z_t_msg_init_t 
     }
 #endif
 
+#if Z_FEATURE_AUTH_USRPWD == 1
+    if (has_auth) {
+        uint8_t payload[10] = {_Z_MSG_EXT_ID_USRPWD};
+        size_t len = 1;
+        if (_Z_HAS_FLAG(header, _Z_FLAG_T_INIT_A)) {
+            payload[0] |= _Z_MSG_EXT_ENC_ZINT;
+            len += _z_zint64_encode_buf(payload + 1, msg->_usrpwd_nonce);
+        }
+        _z_slice_t auth = _z_slice_alias_buf(payload, len);
+        _Z_RETURN_IF_ERR(_z_encode_usrpwd(wbf, &auth));
+    }
+#endif
     return ret;
 }
 
-z_result_t _z_init_decode_ext(_z_msg_ext_t *extension, void *ctx) {
-    _ZP_UNUSED(ctx);
+typedef struct {
+    _z_t_msg_init_t *msg;
+    bool ack;
+} _z_init_decode_ext_ctx_t;
+
+static z_result_t _z_init_decode_ext(_z_msg_ext_t *extension, void *ctx) {
+    _z_init_decode_ext_ctx_t *context = (_z_init_decode_ext_ctx_t *)ctx;
+    _z_t_msg_init_t *msg = context->msg;
+    _ZP_UNUSED(msg);
     z_result_t ret = _Z_RES_OK;
     if (false) {
 #if Z_FEATURE_FRAGMENTATION == 1
     } else if (_Z_EXT_FULL_ID(extension->_header) == _Z_MSG_EXT_ID_INIT_PATCH) {
-        _z_t_msg_init_t *msg = (_z_t_msg_init_t *)ctx;
         msg->_patch = (uint8_t)extension->_body._zint._val;
+#endif
+#if Z_FEATURE_AUTH_USRPWD == 1
+    } else if (extension->_header == _Z_MSG_EXT_ID_AUTH) {
+        // The client consumes the challenge in InitAck. InitSyn carries a unit extension.
+        _z_usrpwd_decode_t state = {.expected = _Z_MSG_EXT_ID_USRPWD};
+        const _z_slice_t *auth = &extension->_body._zbuf._val;
+        if (context->ack) {
+            state.expected |= _Z_MSG_EXT_ENC_ZINT;
+        }
+        ret = _z_decode_usrpwd(auth, &state, &msg->_has_usrpwd);
+        msg->_usrpwd_nonce = state.nonce;
 #endif
     } else if (_Z_MSG_EXT_IS_MANDATORY(extension->_header)) {
         _Z_ERROR_LOG(_Z_ERR_MESSAGE_EXTENSION_MANDATORY_AND_UNKNOWN);
@@ -278,7 +359,8 @@ z_result_t _z_init_decode(_z_t_msg_init_t *msg, _z_zbuf_t *zbf, uint8_t header) 
     msg->_patch = _Z_NO_PATCH;
 #endif
     if ((ret == _Z_RES_OK) && _Z_HAS_FLAG(header, _Z_FLAG_T_Z)) {
-        ret |= _z_msg_ext_decode_iter(zbf, _z_init_decode_ext, msg);
+        _z_init_decode_ext_ctx_t context = {.msg = msg, .ack = _Z_HAS_FLAG(header, _Z_FLAG_T_INIT_A)};
+        ret |= _z_msg_ext_decode_iter(zbf, _z_init_decode_ext, &context);
     }
 
     return ret;
@@ -301,8 +383,26 @@ z_result_t _z_open_encode(_z_wbuf_t *wbf, uint8_t header, const _z_t_msg_open_t 
         _Z_RETURN_IF_ERR(_z_slice_encode(wbf, &msg->_cookie))
     }
 
+#if Z_FEATURE_AUTH_USRPWD == 1
+    if (msg->_has_usrpwd) {
+        const uint8_t ack = _Z_MSG_EXT_ID_USRPWD;
+        _z_slice_t auth = _Z_HAS_FLAG(header, _Z_FLAG_T_OPEN_A) ? _z_slice_alias_buf(&ack, 1) : msg->_usrpwd;
+        _Z_RETURN_IF_ERR(_z_encode_usrpwd(wbf, &auth));
+    }
+#endif
     return ret;
 }
+
+#if Z_FEATURE_AUTH_USRPWD == 1
+static z_result_t _z_open_ack_decode_ext(_z_msg_ext_t *extension, void *ctx) {
+    _z_t_msg_open_t *msg = (_z_t_msg_open_t *)ctx;
+    if (extension->_header == _Z_MSG_EXT_ID_AUTH) {
+        _z_usrpwd_decode_t state = {.expected = _Z_MSG_EXT_ID_USRPWD};
+        return _z_decode_usrpwd(&extension->_body._zbuf._val, &state, &msg->_has_usrpwd);
+    }
+    return _Z_MSG_EXT_IS_MANDATORY(extension->_header) ? _z_msg_ext_unknown_error(extension, 0x02) : _Z_RES_OK;
+}
+#endif
 
 z_result_t _z_open_decode(_z_t_msg_open_t *msg, _z_zbuf_t *zbf, uint8_t header) {
     _Z_DEBUG("Decoding _Z_MID_T_OPEN");
@@ -325,7 +425,14 @@ z_result_t _z_open_decode(_z_t_msg_open_t *msg, _z_zbuf_t *zbf, uint8_t header) 
         msg->_cookie = _z_slice_null();
     }
     if ((ret == _Z_RES_OK) && (_Z_HAS_FLAG(header, _Z_FLAG_T_Z) == true)) {
-        ret |= _z_msg_ext_skip_non_mandatories(zbf, 0x02);
+#if Z_FEATURE_AUTH_USRPWD == 1
+        if (_Z_HAS_FLAG(header, _Z_FLAG_T_OPEN_A)) {
+            ret |= _z_msg_ext_decode_iter(zbf, _z_open_ack_decode_ext, msg);
+        } else
+#endif
+        {
+            ret |= _z_msg_ext_skip_non_mandatories(zbf, 0x02);
+        }
     }
 
     return ret;

@@ -25,6 +25,7 @@
 #include "zenoh-pico/transport/common/tx.h"
 #include "zenoh-pico/transport/transport.h"
 #include "zenoh-pico/transport/unicast/transport.h"
+#include "zenoh-pico/transport/unicast/usrpwd.h"
 #include "zenoh-pico/transport/utils.h"
 #include "zenoh-pico/utils/logging.h"
 
@@ -93,11 +94,22 @@ z_result_t _z_unicast_transport_create(_z_transport_t *zt, _z_link_t *zl,
 }
 
 static z_result_t _z_unicast_handshake_open(_z_transport_unicast_establish_param_t *param, const _z_link_t *zl,
-                                            const _z_id_t *local_zid, z_whatami_t mode, _z_sys_net_socket_t *socket) {
+                                            const _z_id_t *local_zid, z_whatami_t mode, _z_sys_net_socket_t *socket,
+                                            const _z_config_t *config) {
     z_clock_t recv_deadline = z_clock_now();
     z_clock_advance_ms(&recv_deadline, Z_TRANSPORT_CONNECT_TIMEOUT);
 
     _z_transport_message_t ism = _z_t_msg_make_init_syn(mode, *local_zid);
+#if Z_FEATURE_AUTH_USRPWD == 1
+    const char *user = config != NULL ? _z_config_get(config, Z_CONFIG_USER_KEY) : NULL;
+    const char *password = config != NULL ? _z_config_get(config, Z_CONFIG_PASSWORD_KEY) : NULL;
+    if (user != NULL) {
+        ism._body._init._has_usrpwd = true;
+        _Z_SET_FLAG(ism._header, _Z_FLAG_T_Z);
+    }
+#else
+    _ZP_UNUSED(config);
+#endif
     param->_seq_num_res = ism._body._init._seq_num_res;  // The announced sn resolution
     param->_req_id_res = ism._body._init._req_id_res;    // The announced req id resolution
     param->_batch_size = ism._body._init._batch_size;    // The announced batch size
@@ -168,12 +180,28 @@ static z_result_t _z_unicast_handshake_open(_z_transport_unicast_establish_param
     // Create the OpenSyn message
     _z_zint_t lease = Z_TRANSPORT_LEASE;
     _z_zint_t initial_sn = param->_initial_sn_tx;
-    _z_slice_t cookie = _z_slice_null();
-    if (!_z_slice_is_empty(&iam._body._init._cookie)) {
-        _z_slice_copy(&cookie, &iam._body._init._cookie);
+#if Z_FEATURE_AUTH_USRPWD == 1
+    if (user != NULL && !iam._body._init._has_usrpwd) {
+        _z_t_msg_clear(&iam);
+        _Z_ERROR("Router did not send a username/password challenge");
+        return _Z_ERR_TRANSPORT_OPEN_FAILED;
     }
+    uint64_t nonce = iam._body._init._usrpwd_nonce;
+#endif
+    _z_slice_t cookie = _z_slice_steal(&iam._body._init._cookie);
     _z_transport_message_t osm = _z_t_msg_make_open_syn(lease, initial_sn, cookie);
     _z_t_msg_clear(&iam);
+#if Z_FEATURE_AUTH_USRPWD == 1
+    if (user != NULL) {
+        ret = _z_usrpwd_response(&osm._body._open._usrpwd, nonce, user, password);
+        if (ret != _Z_RES_OK) {
+            _z_t_msg_clear(&osm);
+            return ret;
+        }
+        osm._body._open._has_usrpwd = true;
+        _Z_SET_FLAG(osm._header, _Z_FLAG_T_Z);
+    }
+#endif
     // Encode and send the message
     _Z_DEBUG("Sending Z_OPEN(Syn)");
     ret = _z_link_send_t_msg(zl, &osm, socket);
@@ -186,9 +214,15 @@ static z_result_t _z_unicast_handshake_open(_z_transport_unicast_establish_param
     _Z_RETURN_IF_ERR(_z_link_recv_t_msg(&oam, zl, socket, recv_deadline));
     if ((_Z_MID(oam._header) != _Z_MID_T_OPEN) || !_Z_HAS_FLAG(oam._header, _Z_FLAG_T_OPEN_A)) {
         _z_t_msg_clear(&oam);
-        _Z_ERROR_LOG(_Z_ERR_MESSAGE_UNEXPECTED);
-        ret = _Z_ERR_MESSAGE_UNEXPECTED;
+        _Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);
     }
+#if Z_FEATURE_AUTH_USRPWD == 1
+    if (user != NULL && !oam._body._open._has_usrpwd) {
+        _z_t_msg_clear(&oam);
+        _Z_ERROR("Router did not acknowledge username/password authentication");
+        return _Z_ERR_TRANSPORT_OPEN_FAILED;
+    }
+#endif
     // THIS LOG STRING USED IN TEST, change with caution
     _Z_DEBUG("Received Z_OPEN(Ack)");
     param->_lease = (oam._body._open._lease < Z_TRANSPORT_LEASE) ? oam._body._open._lease : Z_TRANSPORT_LEASE;
@@ -288,8 +322,8 @@ z_result_t _z_unicast_handshake_listen(_z_transport_unicast_establish_param_t *p
 }
 
 z_result_t _z_unicast_open_client(_z_transport_unicast_establish_param_t *param, const _z_link_t *zl,
-                                  const _z_id_t *local_zid) {
-    return _z_unicast_handshake_open(param, zl, local_zid, Z_WHATAMI_CLIENT, NULL);
+                                  const _z_id_t *local_zid, const _z_config_t *config) {
+    return _z_unicast_handshake_open(param, zl, local_zid, Z_WHATAMI_CLIENT, NULL, config);
 }
 
 z_result_t _z_unicast_open_peer(_z_transport_unicast_establish_param_t *param, const _z_link_t *zl,
@@ -301,7 +335,7 @@ z_result_t _z_unicast_open_peer(_z_transport_unicast_establish_param_t *param, c
     param->_initial_sn_tx = param->_initial_sn_tx & !_z_sn_modulo_mask(param->_seq_num_res);
 
     if (peer_op == _Z_PEER_OP_OPEN) {
-        ret = _z_unicast_handshake_open(param, zl, local_zid, Z_WHATAMI_PEER, socket);
+        ret = _z_unicast_handshake_open(param, zl, local_zid, Z_WHATAMI_PEER, socket, NULL);
     } else {
         // Initialize common parameters
         param->_lease = Z_TRANSPORT_LEASE;
@@ -342,10 +376,11 @@ z_result_t _z_unicast_transport_create(_z_transport_t *zt, _z_link_t *zl,
 }
 
 z_result_t _z_unicast_open_client(_z_transport_unicast_establish_param_t *param, const _z_link_t *zl,
-                                  const _z_id_t *local_zid) {
+                                  const _z_id_t *local_zid, const _z_config_t *config) {
     _ZP_UNUSED(param);
     _ZP_UNUSED(zl);
     _ZP_UNUSED(local_zid);
+    _ZP_UNUSED(config);
     _Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);
 }
 

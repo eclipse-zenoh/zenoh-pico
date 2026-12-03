@@ -84,7 +84,7 @@ static z_result_t _z_new_transport_client(_z_transport_t *zt, const _z_string_t 
         // Unicast transport
         case Z_LINK_CAP_TRANSPORT_UNICAST: {
             _z_transport_unicast_establish_param_t tp_param;
-            ret = _z_unicast_open_client(&tp_param, zl, local_zid);
+            ret = _z_unicast_open_client(&tp_param, zl, local_zid, session_cfg);
             if (ret != _Z_RES_OK) {
                 _z_link_free(&zl);
                 return ret;
@@ -100,6 +100,13 @@ static z_result_t _z_new_transport_client(_z_transport_t *zt, const _z_string_t 
         // Multicast transport
         case Z_LINK_CAP_TRANSPORT_RAWETH:
         case Z_LINK_CAP_TRANSPORT_MULTICAST: {
+#if Z_FEATURE_AUTH_USRPWD == 1
+            if (_z_config_get(session_cfg, Z_CONFIG_USER_KEY) != NULL) {
+                _Z_ERROR("Username/password authentication requires a unicast link");
+                _z_link_free(&zl);
+                return _Z_ERR_CONFIG_INVALID_VALUE;
+            }
+#endif
             _z_transport_multicast_establish_param_t tp_param = {0};
             ret = _z_multicast_open_client(&tp_param, zl, local_zid);
             if (ret != _Z_RES_OK) {

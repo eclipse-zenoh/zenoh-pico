@@ -519,6 +519,22 @@ z_result_t _z_open(_z_session_rc_t *zn, _z_config_t *config, const _z_id_t *zid)
         z_whatami_t mode;
         ret = _z_config_get_mode(config, &mode);
         if (ret == _Z_RES_OK) {
+            const char *user = _z_config_get(config, Z_CONFIG_USER_KEY);
+            const char *password = _z_config_get(config, Z_CONFIG_PASSWORD_KEY);
+            if (user != NULL || password != NULL) {
+#if Z_FEATURE_AUTH_USRPWD == 1 && Z_FEATURE_UNICAST_TRANSPORT == 1
+                if (mode != Z_WHATAMI_CLIENT || user == NULL || user[0] == '\0' ||
+                    password == NULL || password[0] == '\0') {
+                    _Z_ERROR("Username/password authentication requires client mode and both credentials");
+                    ret = _Z_ERR_CONFIG_INVALID_VALUE;
+                }
+#else
+                _Z_ERROR("Username/password authentication is disabled in this build");
+                ret = _Z_ERR_CONFIG_INVALID_VALUE;
+#endif
+            }
+        }
+        if (ret == _Z_RES_OK) {
             _Z_RC_IN_VAL(zn)->_mode = mode;
 
             if ((_z_string_svec_len(&listen_locators) > 0) || (_z_string_svec_len(&connect_locators) > 0)) {

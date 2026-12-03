@@ -163,8 +163,21 @@ The following options are not currently in use, but might be in the future.
 
 * `Z_CONFIG_ADD_TIMESTAMP_KEY`: The index of the option in the config table.
 * `Z_CONFIG_ADD_TIMESTAMP_DEFAULT`: Default value for automatic timestamps.
-* `Z_CONFIG_USER_KEY`: The index of the option in the config table.
-* `Z_CONFIG_PASSWORD_KEY`: The index of the option in the config table.
+
+Username/password authentication
+--------------------------------
+
+Build zenoh-pico with `-DZ_FEATURE_AUTH_USRPWD=1` or enable
+`CONFIG_ZENOH_PICO_AUTH_USRPWD=y` on Zephyr. In client mode, set both
+`Z_CONFIG_USER_KEY` and `Z_CONFIG_PASSWORD_KEY` with `zp_config_insert()` before
+calling `z_open()`. Configure the matching account in the router's
+`transport.auth.usrpwd.dictionary_file`, with one `username:password` entry per line.
+This works on unicast links, including native serial.
+
+The router authenticates the client during transport establishment. The
+extension provides neither server authentication nor encryption. A captured
+challenge and response allow offline password guessing, so provision a unique,
+random password per device.
 
 Manual compile-time options
 ===========================
