@@ -17,6 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "zenoh-pico/config.h"
 #include "zenoh-pico/protocol/core.h"
@@ -79,6 +80,18 @@ z_result_t _z_send_close(_z_transport_t *zt, uint8_t reason, bool link_only) {
 
 z_result_t _z_transport_close(_z_transport_t *zt, uint8_t reason) { return _z_send_close(zt, reason, false); }
 
+z_result_t _z_transport_init(_z_transport_t *zt) {
+    memset(zt, 0, sizeof(*zt));
+    zt->_type = _Z_TRANSPORT_NONE;
+    _z_transport_common_t *ztc = _z_transport_common_storage(zt);
+    _z_atomic_bool_init(&ztc->_tx_ready, false);
+#if Z_FEATURE_MULTI_THREAD == 1
+    _Z_RETURN_IF_ERR(_z_mutex_init(&ztc->_mutex_tx));
+    _Z_CLEAN_RETURN_IF_ERR(_z_mutex_rec_init(&ztc->_mutex_peer), _z_mutex_drop(&ztc->_mutex_tx));
+#endif
+    return _Z_RES_OK;
+}
+
 void _z_transport_clear(_z_transport_t *zt) {
     switch (zt->_type) {
         case _Z_TRANSPORT_UNICAST_TYPE:
@@ -95,52 +108,41 @@ void _z_transport_clear(_z_transport_t *zt) {
     zt->_type = _Z_TRANSPORT_NONE;
 }
 
+void _z_transport_destroy(_z_transport_t *zt) {
+    _z_transport_clear(zt);
+#if Z_FEATURE_MULTI_THREAD == 1
+    _z_transport_common_t *ztc = _z_transport_common_storage(zt);
+    _z_mutex_rec_drop(&ztc->_mutex_peer);
+    _z_mutex_drop(&ztc->_mutex_tx);
+#endif
+}
+
 void _z_transport_free(_z_transport_t **zt) {
     _z_transport_t *ptr = *zt;
     if (ptr == NULL) {
         return;
     }
     // Clear and free transport
-    _z_transport_clear(ptr);
+    _z_transport_destroy(ptr);
     z_free(ptr);
     *zt = NULL;
 }
 
 #if Z_FEATURE_BATCHING == 1
-z_result_t _z_transport_start_batching(_z_transport_t *zt) {
-    _z_transport_common_t *ztc = _z_transport_get_common(zt);
-    if (ztc == NULL) {
-        _Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);
+z_result_t _z_transport_start_batching(_z_session_t *session) {
+    _z_transport_common_t *ztc = _z_transport_common_storage(&session->_tp);
+    _Z_RETURN_IF_ERR(_z_transport_tx_mutex_lock(ztc, true));
+    z_result_t ret = _z_session_is_closed(session) ? _Z_ERR_SESSION_CLOSED : _z_transport_tx_check_ready(ztc);
+    if (ret == _Z_RES_OK) {
+        if (ztc->_batch_state == _Z_BATCHING_ACTIVE) {
+            ret = _Z_ERR_GENERIC;
+        } else {
+            ztc->_batch_count = 0;
+            ztc->_batch_state = _Z_BATCHING_ACTIVE;
+        }
     }
-    if (ztc->_batch_state == _Z_BATCHING_ACTIVE) {
-        return _Z_ERR_GENERIC;
-    }
-    ztc->_batch_count = 0;
-    ztc->_batch_state = _Z_BATCHING_ACTIVE;
-
-#if Z_FEATURE_BATCH_TX_MUTEX == 1
-    _z_transport_tx_mutex_lock(ztc, true);
-#endif
-#if Z_FEATURE_BATCH_PEER_MUTEX == 1
-    _z_transport_peer_mutex_lock(ztc);
-#endif
-    return _Z_RES_OK;
-}
-
-z_result_t _z_transport_stop_batching(_z_transport_t *zt) {
-    _z_transport_common_t *ztc = _z_transport_get_common(zt);
-    if (ztc == NULL) {
-        _Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);
-    }
-
-#if Z_FEATURE_BATCH_TX_MUTEX == 1
     _z_transport_tx_mutex_unlock(ztc);
-#endif
-#if Z_FEATURE_BATCH_PEER_MUTEX == 1
-    _z_transport_peer_mutex_unlock(ztc);
-#endif
-    ztc->_batch_state = _Z_BATCHING_IDLE;
-    return _Z_RES_OK;
+    return ret;
 }
 #endif
 

@@ -198,8 +198,8 @@ All the generated options must be changed in zenoh-pico's CMake (beware of CMake
 * `Z_FEATURE_AUTO_RECONNECT`: (DEFAULT: ON) Toggle the auto reconnection feature.
 * `Z_FEATURE_MULTICAST_DECLARATIONS`: (DEFAULT: OFF) Toggle multicast declarations. It lets nodes declare key expressions and activate write filtering but requires each node to send all the declarations every time a new node join the network. 
 * `Z_FEATURE_RX_CACHE`: (DEFAULT: OFF) Toggle LRU cache on the Rx side, improves throughput at the cost of heap memory.
-* `Z_FEATURE_BATCH_TX_MUTEX`: (DEFAULT: OFF) Toggle tx mutex lock at a batch level instead of at a message level. Improves throughput at the risk of losing connection as it prevents session to send keep alive messages.
-* `Z_FEATURE_BATCH_PEER_MUTEX`: (DEFAULT: OFF) Toggle peer mutex lock at a batch level instead of at a message level. Prevents reception of messages from peers while batching is active, may also trigger loss of connection.
+* `Z_FEATURE_BATCH_TX_MUTEX`: Deprecated and ignored.
+* `Z_FEATURE_BATCH_PEER_MUTEX`: Deprecated and ignored. The peer list can change while a batch is open.
 
 The following options are here to reduce binary sizes for users that don't need those features but need the extra memory. 
 
