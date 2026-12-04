@@ -51,13 +51,11 @@ _z_fut_fn_result_t _zp_multicast_failed_result(_z_transport_multicast_t *ztm, _z
 #if Z_FEATURE_LIVELINESS == 1 && Z_FEATURE_SUBSCRIPTION == 1
     _z_liveliness_subscription_undeclare_all(session);
 #endif
-    _z_session_transport_mutex_lock(session);
 #if Z_FEATURE_AUTO_RECONNECT == 1
     // Store weak session, to reuse for reconnection
     _z_session_weak_t zs = _z_session_weak_clone(&ztm->_common._session);
 #endif
-    _z_transport_clear(&session->_tp);
-    _z_session_transport_mutex_unlock(session);
+    _z_session_transport_disconnect(session);
 
 #if Z_FEATURE_AUTO_RECONNECT == 1
     // Store weak session, to reuse for reconnection

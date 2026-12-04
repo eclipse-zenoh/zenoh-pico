@@ -2476,27 +2476,21 @@ z_result_t zp_batch_start(const z_loaned_session_t *zs) {
     if (_Z_RC_IS_NULL(zs)) {
         _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);
     }
-    _z_session_t *session = _Z_RC_IN_VAL(zs);
-    return _z_transport_start_batching(&session->_tp);
+    return _z_transport_start_batching(_Z_RC_IN_VAL(zs));
 }
 
 z_result_t zp_batch_flush(const z_loaned_session_t *zs) {
-    _z_session_t *session = _Z_RC_IN_VAL(zs);
     if (_Z_RC_IS_NULL(zs)) {
         _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);
     }
-    // Send current batch without dropping
-    return _z_send_n_batch(session, Z_CONGESTION_CONTROL_BLOCK);
+    return _z_transport_tx_flush_batch(_Z_RC_IN_VAL(zs), false);
 }
 
 z_result_t zp_batch_stop(const z_loaned_session_t *zs) {
-    _z_session_t *session = _Z_RC_IN_VAL(zs);
     if (_Z_RC_IS_NULL(zs)) {
         _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);
     }
-    _Z_RETURN_IF_ERR(_z_transport_stop_batching(&session->_tp));
-    // Send remaining batch without dropping
-    return _z_send_n_batch(session, Z_CONGESTION_CONTROL_BLOCK);
+    return _z_transport_tx_flush_batch(_Z_RC_IN_VAL(zs), true);
 }
 #endif
 
