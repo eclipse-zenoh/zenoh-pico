@@ -573,9 +573,12 @@ z_result_t _z_interest_process_interest(_z_session_t *zn, const _z_wireexpr_t *w
 }
 
 void _z_interest_peer_disconnected(_z_session_t *zn, _z_transport_peer_common_t *peer) {
-    // Clone session interest list
     if (_z_session_mutex_lock_if_open(zn) != _Z_RES_OK) {
         return;
+    }
+    if (zn->_mode == Z_WHATAMI_CLIENT) {
+        // All remote declarations belong to the client's single unicast connection
+        _z_declare_data_slist_free(&zn->_remote_declares);
     }
     _z_session_interest_rc_slist_t *intrs = _z_session_interest_rc_slist_clone(zn->_local_interests);
     _z_session_mutex_unlock(zn);

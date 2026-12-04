@@ -77,6 +77,10 @@ _z_fut_fn_result_t _zp_unicast_failed_result(_z_transport_unicast_t *ztu, _z_exe
 #if Z_FEATURE_LIVELINESS == 1 && Z_FEATURE_SUBSCRIPTION == 1
     _z_liveliness_subscription_undeclare_all(zs);
 #endif
+    if (!_z_transport_peer_unicast_slist_is_empty(ztu->_peers)) {
+        _z_transport_peer_unicast_t *router = _z_transport_peer_unicast_slist_value(ztu->_peers);
+        _z_interest_peer_disconnected(zs, &router->common);
+    }
 #if Z_FEATURE_CONNECTIVITY == 1
     _z_connectivity_peer_event_data_t disconnected_peer = {0};
     uint16_t mtu = 0;
@@ -97,13 +101,11 @@ _z_fut_fn_result_t _zp_unicast_failed_result(_z_transport_unicast_t *ztu, _z_exe
     }
 #endif
     _z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);
-    _z_session_transport_mutex_lock(zs);
 #if Z_FEATURE_AUTO_RECONNECT == 1
     // Store weak session to reuse for reconnection.
     _z_session_weak_t weak_session_clone = _z_session_weak_clone(&ztu->_common._session);
 #endif
-    _z_transport_clear(&zs->_tp);
-    _z_session_transport_mutex_unlock(zs);
+    _z_session_transport_disconnect(zs);
 
 #if Z_FEATURE_AUTO_RECONNECT == 1
     ztu->_common._state = _Z_TRANSPORT_STATE_RECONNECTING;

@@ -139,8 +139,10 @@ static z_result_t _z_open_inner(_z_session_rc_t *zs, _z_string_t *locator, const
     if (ret != _Z_RES_OK) {
         return ret;
     }
-    _z_transport_get_common(&zn->_tp)->_session = _z_session_rc_clone_as_weak(zs);
-    _z_transport_get_common(&zn->_tp)->_state = _Z_TRANSPORT_STATE_OPEN;
+    _z_transport_common_t *tc = _z_transport_get_common(&zn->_tp);
+    tc->_session = _z_session_rc_clone_as_weak(zs);
+    tc->_state = _Z_TRANSPORT_STATE_OPEN;
+    _z_atomic_bool_store(&tc->_tx_ready, true, _z_memory_order_release);
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 1
     if (zn->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE) {
         ret = _z_interest_pull_resource_from_peers(zn);
@@ -591,7 +593,7 @@ _z_fut_fn_result_t _z_client_reopen_task_fn(void *ztc_arg, _z_executor_t *execut
             ret = _z_send_n_msg(s, n_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL);
             if (ret != _Z_RES_OK) {
                 _Z_DEBUG("Send message during reopen failed: %i", ret);
-                _z_transport_clear(&s->_tp);
+                _z_session_transport_disconnect(s);
                 tc->_session = _z_session_rc_clone_as_weak(&zs);
                 tc->_state = _Z_TRANSPORT_STATE_RECONNECTING;
                 _z_session_rc_drop(&zs);
