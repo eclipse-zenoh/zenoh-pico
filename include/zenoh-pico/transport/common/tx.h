@@ -38,7 +38,9 @@ z_result_t _z_send_t_msg(_z_transport_t *zt, const _z_transport_message_t *t_msg
 z_result_t _z_link_send_t_msg(const _z_link_t *zl, const _z_transport_message_t *t_msg, _z_sys_net_socket_t *socket);
 z_result_t _z_send_n_msg(_z_session_t *zn, const _z_network_message_t *n_msg, z_reliability_t reliability,
                          z_congestion_control_t cong_ctrl, void *peer);
-z_result_t _z_send_n_batch(_z_session_t *zn, z_congestion_control_t cong_ctrl);
+#if Z_FEATURE_BATCHING == 1
+z_result_t _z_transport_tx_flush_batch(_z_session_t *session, bool stop_batching);
+#endif
 
 #ifdef __cplusplus
 }

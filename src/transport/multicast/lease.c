@@ -53,13 +53,11 @@ _z_fut_fn_result_t _zp_multicast_failed_result(_z_transport_multicast_t *ztm, _z
 #endif
     // Unmatch callbacks need the transport type to prune interests from the reconnect cache
     _z_interest_transport_disconnected(session);
-    _z_session_transport_mutex_lock(session);
 #if Z_FEATURE_AUTO_RECONNECT == 1
     // Store weak session, to reuse for reconnection
     _z_session_weak_t zs = _z_session_weak_clone(&ztm->_common._session);
 #endif
-    _z_transport_clear(&session->_tp);
-    _z_session_transport_mutex_unlock(session);
+    _z_session_transport_disconnect(session);
 
 #if Z_FEATURE_AUTO_RECONNECT == 1
     // Store weak session, to reuse for reconnection

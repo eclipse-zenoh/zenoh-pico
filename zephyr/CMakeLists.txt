@@ -23,8 +23,6 @@ assign_kconfig_bool(Z_FEATURE_ADVANCED_PUBLICATION "Toggle advanced publication 
 assign_kconfig_bool(Z_FEATURE_ADVANCED_SUBSCRIPTION "Toggle advanced subscription feature")
 assign_kconfig_bool(Z_FEATURE_AUTO_RECONNECT "Toggle automatic reconnection")
 assign_kconfig_bool(Z_FEATURE_BATCHING "Toggle batching")
-assign_kconfig_bool(Z_FEATURE_BATCH_PEER_MUTEX "Toggle peer mutex lock at a batch level")
-assign_kconfig_bool(Z_FEATURE_BATCH_TX_MUTEX "Toggle tx mutex lock at a batch level")
 assign_kconfig_bool(Z_FEATURE_CONNECTIVITY "Toggle connectivity status/events API (unstable)")
 assign_kconfig_bool(Z_FEATURE_ENCODING_VALUES "Toggle encoding values")
 assign_kconfig_bool(Z_FEATURE_FRAGMENTATION "Toggle fragmentation")
