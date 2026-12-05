@@ -193,6 +193,44 @@ void test_liveliness_get(void) {
     z_session_drop(z_session_move(&s2));
 }
 
+// A router undeclares a token it never declared to this session with token id 0 and the key expression.
+void test_liveliness_sub_token_declared_before_sub(void) {
+    printf("test_liveliness_sub_token_declared_before_sub\n");
+    z_owned_session_t s1, s2;
+    z_owned_config_t c1, c2;
+    z_config_default(&c1);
+    z_config_default(&c2);
+    z_view_keyexpr_t k, k1;
+    z_view_keyexpr_from_str(&k, "zenoh-pico/liveliness/test/*");
+    z_view_keyexpr_from_str(&k1, token1_expr);
+
+    assert_ok(z_open(&s1, z_config_move(&c1), NULL));
+    assert_ok(z_open(&s2, z_config_move(&c2), NULL));
+
+    z_owned_liveliness_token_t t1;
+    assert_ok(z_liveliness_declare_token(z_session_loan(&s2), &t1, z_view_keyexpr_loan(&k1), NULL));
+    z_sleep_s(1);
+
+    z_owned_closure_sample_t closure;
+    context_t context = {false, false, false, false};
+    z_closure_sample(&closure, on_receive, NULL, (void*)(&context));
+    z_owned_subscriber_t sub;
+    assert_ok(z_liveliness_declare_subscriber(z_session_loan(&s1), &sub, z_view_keyexpr_loan(&k),
+                                              z_closure_sample_move(&closure), NULL));
+    z_sleep_s(1);
+    assert(!context.token1_put);
+
+    assert_ok(z_liveliness_undeclare_token(z_liveliness_token_move(&t1)));
+    for (unsigned waits = 0; !context.token1_drop && waits < 50; waits++) {
+        z_sleep_ms(100);
+    }
+    assert(context.token1_drop);
+
+    z_subscriber_drop(z_subscriber_move(&sub));
+    z_session_drop(z_session_move(&s1));
+    z_session_drop(z_session_move(&s2));
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -203,6 +241,7 @@ int main(int argc, char** argv) {
     test_liveliness_sub(false, false);
     test_liveliness_sub(false, true);
     test_liveliness_get();
+    test_liveliness_sub_token_declared_before_sub();
 }
 
 #else
