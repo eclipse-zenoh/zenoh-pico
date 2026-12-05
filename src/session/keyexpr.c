@@ -142,7 +142,8 @@ zp_keyexpr_canon_status_t __zp_canon_prefix(const char *start, size_t *len) {
             case 2:
                 if (chunk_start[1] == '*') {
                     if (chunk_start[0] == '$') {
-                        *len = _z_ptr_char_diff(chunk_start, start);
+                        // A lone `$*` is a `*`: after a `**` the canonizer must start at the `**` to swap the two.
+                        *len = _z_ptr_char_diff(chunk_start, start) - (in_big_wild ? (size_t)3 : (size_t)0);
                         ret = Z_KEYEXPR_CANON_LONE_DOLLAR_STAR;
                     } else if (chunk_start[0] == '*') {
                         if (in_big_wild) {
