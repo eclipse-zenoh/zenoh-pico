@@ -462,6 +462,9 @@ z_result_t _z_interest_process_undeclares(_z_session_t *zn, const _z_declaration
     _z_declare_data_t *prev_decl = _unsafe_z_get_declare(zn, msg.id, decl_type);
     if (prev_decl == NULL) {
         _z_session_mutex_unlock(zn);
+        if (decl->_tag == _Z_UNDECL_TOKEN && _z_wireexpr_check(&decl->_body._undecl_token._ext_keyexpr)) {
+            return _Z_RES_OK;  // a token the router never declared to this session, identified by key expression
+        }
         _Z_ERROR_RETURN(_Z_ERR_MESSAGE_ZENOH_DECLARATION_UNKNOWN);
     }
     _z_session_interest_rc_slist_t *intrs =

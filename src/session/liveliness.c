@@ -74,25 +74,27 @@ z_result_t _z_liveliness_process_remote_token_declare(_z_session_t *zn, uint32_t
 }
 
 z_result_t _z_liveliness_process_remote_token_undeclare(_z_session_t *zn, uint32_t id,
-                                                        const _z_timestamp_t *timestamp) {
-    z_result_t ret = _Z_RES_OK;
-
+                                                        const _z_wireexpr_t *ext_wireexpr,
+                                                        const _z_timestamp_t *timestamp,
+                                                        _z_transport_peer_common_t *peer) {
     _z_keyexpr_t key = _z_keyexpr_null();
     _Z_RETURN_IF_ERR(_z_session_mutex_lock_if_open(zn));
     _z_keyexpr_t *keyexpr = (_z_keyexpr_t *)_z_keyexpr_intmap_get(&zn->_remote_tokens, id);
     if (keyexpr != NULL) {
         key = _z_keyexpr_steal(keyexpr);
         _z_keyexpr_intmap_remove(&zn->_remote_tokens, id);
-    } else {
-        _Z_ERROR_LOG(_Z_ERR_ENTITY_UNKNOWN);
-        ret = _Z_ERR_ENTITY_UNKNOWN;
     }
     _z_session_mutex_unlock(zn);
 
-    if (_z_keyexpr_check(&key)) {
-        ret = _z_trigger_liveliness_subscriptions_undeclare(zn, &key, timestamp);
-        _z_keyexpr_clear(&key);
+    if (!_z_keyexpr_check(&key)) {
+        // A router identifies a token it never declared to this session by key expression, with a placeholder id.
+        if (!_z_wireexpr_check(ext_wireexpr)) {
+            _Z_ERROR_RETURN(_Z_ERR_ENTITY_UNKNOWN);
+        }
+        _Z_RETURN_IF_ERR(_z_get_keyexpr_from_wireexpr(zn, &key, ext_wireexpr, peer, true));
     }
+    z_result_t ret = _z_trigger_liveliness_subscriptions_undeclare(zn, &key, timestamp);
+    _z_keyexpr_clear(&key);
     return ret;
 }
 
@@ -235,12 +237,16 @@ z_result_t _z_liveliness_process_token_declare(_z_session_t *zn, const _z_n_msg_
 #endif
 }
 
-z_result_t _z_liveliness_process_token_undeclare(_z_session_t *zn, const _z_n_msg_declare_t *decl) {
+z_result_t _z_liveliness_process_token_undeclare(_z_session_t *zn, const _z_n_msg_declare_t *decl,
+                                                 _z_transport_peer_common_t *peer) {
 #if Z_FEATURE_SUBSCRIPTION == 1
-    return _z_liveliness_process_remote_token_undeclare(zn, decl->_decl._body._undecl_token._id, &decl->_ext_timestamp);
+    return _z_liveliness_process_remote_token_undeclare(zn, decl->_decl._body._undecl_token._id,
+                                                        &decl->_decl._body._undecl_token._ext_keyexpr,
+                                                        &decl->_ext_timestamp, peer);
 #else
     _ZP_UNUSED(zn);
     _ZP_UNUSED(decl);
+    _ZP_UNUSED(peer);
     return _Z_RES_OK;
 #endif
 }
@@ -303,9 +309,11 @@ z_result_t _z_liveliness_process_token_declare(_z_session_t *zn, const _z_n_msg_
     return _Z_RES_OK;
 }
 
-z_result_t _z_liveliness_process_token_undeclare(_z_session_t *zn, const _z_n_msg_declare_t *decl) {
+z_result_t _z_liveliness_process_token_undeclare(_z_session_t *zn, const _z_n_msg_declare_t *decl,
+                                                 _z_transport_peer_common_t *peer) {
     _ZP_UNUSED(zn);
     _ZP_UNUSED(decl);
+    _ZP_UNUSED(peer);
     return _Z_RES_OK;
 }
 
