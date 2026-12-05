@@ -374,7 +374,8 @@ zp_keyexpr_canon_status_t _z_keyexpr_canonize(char *start, size_t *len) {
             }
 
             unsigned char in_dollar = 0;
-            for (char const *c = reader; (c < end) && (ret == Z_KEYEXPR_CANON_SUCCESS); c = _z_cptr_char_offset(c, 1)) {
+            for (char const *c = reader; (c < chunk_end) && (ret == Z_KEYEXPR_CANON_SUCCESS);
+                 c = _z_cptr_char_offset(c, 1)) {
                 switch (*c) {
                     case '#':
                     case '?': {
