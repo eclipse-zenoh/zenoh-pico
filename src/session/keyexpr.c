@@ -128,12 +128,14 @@ zp_keyexpr_canon_status_t __zp_canon_prefix(const char *start, size_t *len) {
             } break;
 
             case 1: {
-                if (in_big_wild && (chunk_start[0] == '*')) {
-                    *len = _z_ptr_char_diff(chunk_start, start) - (size_t)3;
-                    ret = Z_KEYEXPR_CANON_SINGLE_STAR_AFTER_DOUBLE_STAR;
-                } else {
-                    chunk_start = _z_cptr_char_offset(chunk_end, 1);
-                    continue;
+                if (chunk_start[0] == '*') {
+                    if (in_big_wild) {
+                        *len = _z_ptr_char_diff(chunk_start, start) - (size_t)3;
+                        ret = Z_KEYEXPR_CANON_SINGLE_STAR_AFTER_DOUBLE_STAR;
+                    } else {
+                        chunk_start = _z_cptr_char_offset(chunk_end, 1);
+                        continue;
+                    }
                 }
             } break;
 
