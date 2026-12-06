@@ -128,19 +128,22 @@ zp_keyexpr_canon_status_t __zp_canon_prefix(const char *start, size_t *len) {
             } break;
 
             case 1: {
-                if (in_big_wild && (chunk_start[0] == '*')) {
-                    *len = _z_ptr_char_diff(chunk_start, start) - (size_t)3;
-                    ret = Z_KEYEXPR_CANON_SINGLE_STAR_AFTER_DOUBLE_STAR;
-                } else {
-                    chunk_start = _z_cptr_char_offset(chunk_end, 1);
-                    continue;
+                if (chunk_start[0] == '*') {
+                    if (in_big_wild) {
+                        *len = _z_ptr_char_diff(chunk_start, start) - (size_t)3;
+                        ret = Z_KEYEXPR_CANON_SINGLE_STAR_AFTER_DOUBLE_STAR;
+                    } else {
+                        chunk_start = _z_cptr_char_offset(chunk_end, 1);
+                        continue;
+                    }
                 }
             } break;
 
             case 2:
                 if (chunk_start[1] == '*') {
                     if (chunk_start[0] == '$') {
-                        *len = _z_ptr_char_diff(chunk_start, start);
+                        // A lone `$*` is a `*`: after a `**` the canonizer must start at the `**` to swap the two.
+                        *len = _z_ptr_char_diff(chunk_start, start) - (in_big_wild ? (size_t)3 : (size_t)0);
                         ret = Z_KEYEXPR_CANON_LONE_DOLLAR_STAR;
                     } else if (chunk_start[0] == '*') {
                         if (in_big_wild) {
@@ -374,7 +377,8 @@ zp_keyexpr_canon_status_t _z_keyexpr_canonize(char *start, size_t *len) {
             }
 
             unsigned char in_dollar = 0;
-            for (char const *c = reader; (c < end) && (ret == Z_KEYEXPR_CANON_SUCCESS); c = _z_cptr_char_offset(c, 1)) {
+            for (char const *c = reader; (c < chunk_end) && (ret == Z_KEYEXPR_CANON_SUCCESS);
+                 c = _z_cptr_char_offset(c, 1)) {
                 switch (*c) {
                     case '#':
                     case '?': {
