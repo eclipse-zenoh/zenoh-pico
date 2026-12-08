@@ -1551,7 +1551,7 @@ z_result_t _z_publisher_put_impl(const z_loaned_publisher_t *pub, z_moved_bytes_
         // Check if write filter is active before writing
         if (
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 0
-            session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE ||
+            _z_transport_is_multicast(&session->_tp) ||
 #endif
             !_z_write_filter_active(&pub->_filter)) {
             // Write value
@@ -1618,7 +1618,7 @@ z_result_t _z_publisher_delete_impl(const z_loaned_publisher_t *pub, const z_pub
     z_result_t ret = _Z_RES_OK;
     if (
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 0
-        session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE ||
+        _z_transport_is_multicast(&session->_tp) ||
 #endif
         !_z_write_filter_active(&pub->_filter)) {
         ret = _z_write(session, &pub->_key, NULL, NULL, Z_SAMPLE_KIND_DELETE, pub->_congestion_control, pub->_priority,
@@ -1921,7 +1921,7 @@ z_result_t z_querier_get_with_parameters_substr(const z_loaned_querier_t *querie
     _z_cancellation_token_rc_t *cancellation_token = NULL;
     bool should_proceed = ret == _Z_RES_OK && !_z_write_filter_active(&querier->_filter);
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 0
-    should_proceed = should_proceed || (session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE);
+    should_proceed = should_proceed || (session != NULL && _z_transport_is_multicast(&session->_tp));
 #endif
 #ifdef Z_FEATURE_UNSTABLE_API
     source_info = opt.source_info;
@@ -2326,7 +2326,7 @@ z_result_t z_keyexpr_from_substr(z_owned_keyexpr_t *key, const char *name, size_
 
 z_result_t z_declare_keyexpr(const z_loaned_session_t *zs, z_owned_keyexpr_t *key, const z_loaned_keyexpr_t *keyexpr) {
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 0
-    if (_Z_RC_IN_VAL(zs)->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE) {
+    if (_z_transport_is_multicast(&_Z_RC_IN_VAL(zs)->_tp)) {
         _Z_WARN(
             "Declaring a keyexpr without Z_FEATURE_MULTICAST_DECLARATIONS might generate unknown key expression errors "
             "during communications\n");

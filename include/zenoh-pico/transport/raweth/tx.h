@@ -23,8 +23,9 @@ extern "C" {
 #endif
 
 z_result_t _z_raweth_link_send_t_msg(const _z_link_t *zl, const _z_transport_message_t *t_msg);
-z_result_t _z_raweth_send_n_msg(_z_session_t *zn, const _z_network_message_t *z_msg, z_reliability_t reliability,
-                                z_congestion_control_t cong_ctrl);
+// The caller holds TX and has verified readiness
+z_result_t __unsafe_z_raweth_send_n_msg(_z_session_t *zn, const _z_network_message_t *z_msg,
+                                        z_reliability_t reliability);
 z_result_t _z_raweth_send_t_msg(_z_transport_common_t *ztc, const _z_transport_message_t *t_msg);
 
 #ifdef __cplusplus

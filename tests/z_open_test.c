@@ -33,6 +33,7 @@
 #include "zenoh-pico/session/utils.h"
 #include "zenoh-pico/transport/manager.h"
 #include "zenoh-pico/transport/transport.h"
+#include "zenoh-pico/transport/unicast/transport.h"
 
 #define OPEN_TEST_UNUSED_LOCATOR_1 "tcp/127.0.0.1:18101"
 #define OPEN_TEST_UNUSED_LOCATOR_2 "tcp/127.0.0.1:18102"
@@ -339,17 +340,20 @@ static void test_open_multiple_listen_locators_are_rejected(void) {
     ASSERT_ERR(z_open(&s, z_move(c), NULL), _Z_ERR_CONFIG_LOCATOR_INVALID);
 }
 
-static void test_open_peer_listen_succeeds(void) {
-    printf("Running test_open_peer_listen_succeeds() ...\n");
-
+static z_result_t open_test_peer_listener(z_owned_session_t *session) {
     z_owned_config_t c;
     z_config_default(&c);
 
     zp_config_insert(z_loan_mut(c), Z_CONFIG_MODE_KEY, "peer");
     zp_config_insert(z_loan_mut(c), Z_CONFIG_LISTEN_KEY, OPEN_TEST_ALT_LOCATOR);
+    return z_open(session, z_move(c), NULL);
+}
+
+static void test_open_peer_listen_succeeds(void) {
+    printf("Running test_open_peer_listen_succeeds() ...\n");
 
     z_owned_session_t s;
-    ASSERT_OK(z_open(&s, z_move(c), NULL));
+    ASSERT_OK(open_test_peer_listener(&s));
     z_drop(z_move(s));
 }
 
@@ -378,6 +382,7 @@ static bool fail_client_peer_alloc(_z_transport_unicast_t *ztu) {
 }
 
 static void test_client_open_oom_after_handshake(void) {
+    ASSERT_OK(_z_transport_init(&oom_client));
     z_owned_config_t config;
     ASSERT_OK(z_config_default(&config));
     ASSERT_OK(zp_config_insert(z_loan_mut(config), Z_CONFIG_MODE_KEY, "peer"));
@@ -402,7 +407,7 @@ static void test_client_open_oom_after_handshake(void) {
     ASSERT_TRUE(common->_link == NULL);
     ASSERT_TRUE(_z_wbuf_capacity(&common->_wbuf) == 0);
     ASSERT_TRUE(_z_slice_simple_rc_is_null(&common->_zbuf._slice));
-    _z_transport_clear(&oom_client);
+    _z_transport_destroy(&oom_client);
     ASSERT_TRUE(client_closes == 1);
 
 #if Z_FEATURE_MULTI_THREAD == 0
@@ -410,6 +415,68 @@ static void test_client_open_oom_after_handshake(void) {
 #endif
     z_drop(z_move(listener));
     _z_unicast_set_peer_alloc_fail_hook(NULL);
+}
+#endif
+
+#if Z_FEATURE_UNICAST_TRANSPORT == 1 && Z_FEATURE_PUBLICATION == 1 && \
+    (Z_FEATURE_UNICAST_PEER == 1 || Z_FEATURE_MULTI_THREAD == 1)
+static void open_test_create_unicast(_z_session_t *s, _z_link_t *link) {
+    link->_mtu = 512;
+    _z_transport_unicast_establish_param_t param = {._batch_size = 512};
+    ASSERT_OK(_z_unicast_transport_create(&s->_tp, link, &param));
+}
+
+static z_result_t open_test_put_sample(const z_owned_session_t *session) {
+    z_view_keyexpr_t key;
+    z_owned_bytes_t bytes;
+    z_put_options_t options;
+    z_put_options_default(&options);
+    options.congestion_control = Z_CONGESTION_CONTROL_DROP;
+#if Z_FEATURE_LOCAL_SUBSCRIBER == 1
+    options.allowed_destination = Z_LOCALITY_REMOTE;
+#endif
+    ASSERT_OK(z_view_keyexpr_from_str(&key, "test/disconnect"));
+    ASSERT_OK(z_bytes_from_static_str(&bytes, "sample"));
+    return z_put(z_loan(*session), z_loan(key), z_move(bytes), &options);
+}
+#endif
+
+#if Z_FEATURE_UNICAST_TRANSPORT == 1 && Z_FEATURE_UNICAST_PEER == 1 && Z_FEATURE_PUBLICATION == 1
+#if Z_FEATURE_MULTI_THREAD == 1
+static void *put_without_recipients(void *session) {
+    ASSERT_OK(open_test_put_sample(session));
+    return NULL;
+}
+#endif
+
+static void test_put_without_peers_requires_ready_transport(void) {
+    printf("Running %s() ...\n", __func__);
+    fflush(stdout);
+
+    z_owned_session_t s;
+    ASSERT_OK(open_test_peer_listener(&s));
+    _z_session_t *session = _Z_RC_IN_VAL(z_loan(s));
+#if Z_FEATURE_MULTI_THREAD == 1
+    ASSERT_OK(zp_stop_read_task(z_loan_mut(s)));
+    // An open listener with no recipients can accept a DROP write even while TX is busy
+    _z_transport_common_t *ztc = _z_transport_common_storage(&session->_tp);
+    z_owned_task_t writer;
+    ASSERT_OK(_z_transport_tx_mutex_lock(ztc, true));
+    ASSERT_OK(z_task_init(&writer, NULL, put_without_recipients, &s));
+    ASSERT_OK(z_task_join(z_task_move(&writer)));
+    _z_transport_tx_mutex_unlock(ztc);
+#else
+    ASSERT_OK(open_test_put_sample(&s));
+#endif
+
+    // Try sending before publishing the replacement transport
+    _z_session_transport_disconnect(session);
+    _z_link_t *link = z_malloc(sizeof(*link));
+    ASSERT_TRUE(link != NULL);
+    *link = (_z_link_t){0};
+    open_test_create_unicast(session, link);
+    ASSERT_ERR(open_test_put_sample(&s), _Z_ERR_TRANSPORT_TX_FAILED);
+    z_drop(z_move(s));
 }
 #endif
 
@@ -689,6 +756,72 @@ static void test_open_late_joining_endpoint(void) {
 }
 #endif
 
+#if Z_FEATURE_UNICAST_TRANSPORT == 1 && Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_MULTI_THREAD == 1
+typedef struct {
+    _z_link_t link;
+    _z_session_t *session;
+    z_owned_task_t *task;
+    _z_atomic_bool_t *written;
+} disconnect_test_link_t;
+
+static void *open_test_disconnect_task(void *arg) {
+    _z_session_t *s = arg;
+    ASSERT_TRUE(_z_transport_tx_mutex_lock(_z_transport_common_storage(&s->_tp), false) != _Z_RES_OK);
+    _z_session_transport_disconnect(s);
+    return NULL;
+}
+
+static size_t write_during_disconnect(const _z_link_t *link, const uint8_t *ptr, size_t len,
+                                      _z_sys_net_socket_t *sock) {
+    (void)ptr;
+    (void)sock;
+    const disconnect_test_link_t *test = (const disconnect_test_link_t *)link;
+    if (!_z_atomic_bool_load(test->written, _z_memory_order_acquire)) {
+        ASSERT_OK(z_task_init(test->task, NULL, open_test_disconnect_task, test->session));
+        z_clock_t start = z_clock_now();
+        while (_z_transport_tx_check_ready(_z_transport_common_storage(&test->session->_tp)) == _Z_RES_OK) {
+            ASSERT_TRUE(z_clock_elapsed_ms(&start) < 5000);
+            z_sleep_ms(1);
+        }
+        _z_atomic_bool_store(test->written, true, _z_memory_order_release);
+    }
+    return len;
+}
+
+static void close_after_write(_z_link_t *link) {
+    ASSERT_TRUE(_z_atomic_bool_load(((disconnect_test_link_t *)link)->written, _z_memory_order_acquire));
+}
+
+static void test_disconnect_waits_for_write(void) {
+    printf("Running test_disconnect_waits_for_write() ...\n");
+
+    z_owned_session_t session;
+    _z_session_t *s = z_malloc(sizeof(*s));
+    ASSERT_TRUE(s != NULL);
+    const _z_id_t zid = {.id = {1}};
+    ASSERT_OK(_z_session_init(s, &zid));
+    session._rc = _z_session_rc_new(s);
+    ASSERT_FALSE(_Z_RC_IS_NULL(&session._rc));
+    z_owned_task_t task;
+    _z_atomic_bool_t written;
+    _z_atomic_bool_init(&written, false);
+    disconnect_test_link_t *link = z_malloc(sizeof(*link));
+    ASSERT_TRUE(link != NULL);
+    *link = (disconnect_test_link_t){.link = {._write_f = write_during_disconnect, ._close_f = close_after_write},
+                                     .session = s,
+                                     .task = &task,
+                                     .written = &written};
+    open_test_create_unicast(s, &link->link);
+    _z_transport_publish(&s->_tp, s->_mode);
+
+    ASSERT_OK(open_test_put_sample(&session));
+    ASSERT_TRUE(_z_atomic_bool_load(&written, _z_memory_order_acquire));
+    ASSERT_OK(z_task_join(z_task_move(&task)));
+    ASSERT_ERR(open_test_put_sample(&session), _Z_ERR_TRANSPORT_TX_FAILED);
+    z_drop(z_move(session));
+}
+#endif
+
 #if Z_FEATURE_INTEREST == 1
 static void test_client_disconnect_clears_remote_declarations(void) {
     printf("Running test_client_disconnect_clears_remote_declarations() ...\n");
@@ -708,6 +841,9 @@ static void test_client_disconnect_clears_remote_declarations(void) {
 #endif
 
 int main(void) {
+#if Z_FEATURE_UNICAST_TRANSPORT == 1 && Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_MULTI_THREAD == 1
+    test_disconnect_waits_for_write();
+#endif
 #if Z_FEATURE_INTEREST == 1
     test_client_disconnect_clears_remote_declarations();
 #endif
@@ -724,6 +860,9 @@ int main(void) {
     test_open_peer_listen_succeeds();
 #if OPEN_TEST_TCP_PEER
     test_client_open_oom_after_handshake();
+#endif
+#if Z_FEATURE_UNICAST_TRANSPORT == 1 && Z_FEATURE_UNICAST_PEER == 1 && Z_FEATURE_PUBLICATION == 1
+    test_put_without_peers_requires_ready_transport();
 #endif
     test_open_peer_uses_next_connect_locator_for_primary_transport();
 

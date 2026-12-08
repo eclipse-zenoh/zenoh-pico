@@ -199,15 +199,13 @@ z_result_t _z_raweth_link_send_t_msg(const _z_link_t *zl, const _z_transport_mes
 }
 
 z_result_t _z_raweth_send_t_msg(_z_transport_common_t *ztc, const _z_transport_message_t *t_msg) {
-    z_result_t ret = _Z_RES_OK;
     _Z_DEBUG(">> send session message");
 
-    _z_transport_tx_mutex_lock(ztc, true);
-    ret = _z_transport_tx_check_ready(ztc);
-    if (ret != _Z_RES_OK) {
+    _Z_RETURN_IF_ERR(_z_transport_tx_mutex_lock(ztc, true));
+    if (_z_transport_tx_kind(ztc) != _Z_TX_RAWETH) {
         _Z_INFO("Dropping zenoh message because transport is not ready");
         _z_transport_tx_mutex_unlock(ztc);
-        return ret;
+        return _Z_ERR_TRANSPORT_NOT_AVAILABLE;
     }
 
     // Reset wbuf
@@ -226,27 +224,13 @@ z_result_t _z_raweth_send_t_msg(_z_transport_common_t *ztc, const _z_transport_m
     // Mark the session that we have transmitted data
     ztc->_transmitted = true;
     _z_transport_tx_mutex_unlock(ztc);
-    return ret;
+    return _Z_RES_OK;
 }
 
-z_result_t _z_raweth_send_n_msg(_z_session_t *zn, const _z_network_message_t *n_msg, z_reliability_t reliability,
-                                z_congestion_control_t cong_ctrl) {
-    z_result_t ret = _Z_RES_OK;
+z_result_t __unsafe_z_raweth_send_n_msg(_z_session_t *zn, const _z_network_message_t *n_msg,
+                                        z_reliability_t reliability) {
     _z_transport_multicast_t *ztm = &zn->_tp._transport._raweth;
     _Z_DEBUG(">> send network message");
-
-    // Acquire the lock and drop the message if needed
-    ret = _z_transport_tx_mutex_lock(&ztm->_common, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);
-    if (ret != _Z_RES_OK) {
-        _Z_INFO("Dropping zenoh message because of congestion control");
-        return ret;
-    }
-    ret = _z_transport_tx_check_ready(&ztm->_common);
-    if (ret != _Z_RES_OK) {
-        _Z_INFO("Dropping zenoh message because transport is not ready");
-        _z_transport_tx_mutex_unlock(&ztm->_common);
-        return ret;
-    }
     const _z_keyexpr_t *keyexpr = NULL;
     switch (n_msg->_tag) {
         case _Z_N_PUSH:
@@ -266,24 +250,20 @@ z_result_t _z_raweth_send_n_msg(_z_session_t *zn, const _z_network_message_t *n_
     // Reset wbuf
     _z_wbuf_reset(&ztm->_common._wbuf);
     // Set socket info
-    _Z_CLEAN_RETURN_IF_ERR(_zp_raweth_set_socket(keyexpr, &ztm->_common._link->_socket._raweth),
-                           _z_transport_tx_mutex_unlock(&ztm->_common));
+    _Z_RETURN_IF_ERR(_zp_raweth_set_socket(keyexpr, &ztm->_common._link->_socket._raweth));
     // Prepare buff
     __unsafe_z_raweth_prepare_header(ztm->_common._link, &ztm->_common._wbuf);
     // Set the frame header
     _z_zint_t sn = __unsafe_z_raweth_get_sn(ztm, reliability);
     _z_transport_message_t t_msg = _z_t_msg_make_frame_header(sn, reliability);
     // Encode the frame header
-    _Z_CLEAN_RETURN_IF_ERR(_z_transport_message_encode(&ztm->_common._wbuf, &t_msg),
-                           _z_transport_tx_mutex_unlock(&ztm->_common));
+    _Z_RETURN_IF_ERR(_z_transport_message_encode(&ztm->_common._wbuf, &t_msg));
     // Encode the network message
     if (_z_network_message_encode(&ztm->_common._wbuf, n_msg) == _Z_RES_OK) {
         // Write the eth header
-        _Z_CLEAN_RETURN_IF_ERR(__unsafe_z_raweth_write_header(ztm->_common._link, &ztm->_common._wbuf),
-                               _z_transport_tx_mutex_unlock(&ztm->_common));
+        _Z_RETURN_IF_ERR(__unsafe_z_raweth_write_header(ztm->_common._link, &ztm->_common._wbuf));
         // Send the wbuf on the socket
-        _Z_CLEAN_RETURN_IF_ERR(_z_raweth_link_send_wbuf(ztm->_common._link, &ztm->_common._wbuf),
-                               _z_transport_tx_mutex_unlock(&ztm->_common));
+        _Z_RETURN_IF_ERR(_z_raweth_link_send_wbuf(ztm->_common._link, &ztm->_common._wbuf));
         // Mark the session that we have transmitted data
         ztm->_common._transmitted = true;
     } else {  // The message does not fit in the current batch, let's fragment it
@@ -291,12 +271,12 @@ z_result_t _z_raweth_send_n_msg(_z_session_t *zn, const _z_network_message_t *n_
         // Create an expandable wbuf for fragmentation
         _z_wbuf_t fbf = _z_wbuf_make(_Z_FRAG_BUFF_BASE_SIZE, true);
         if (_z_wbuf_capacity(&fbf) != _Z_FRAG_BUFF_BASE_SIZE) {
+            _z_wbuf_clear(&fbf);
             _Z_ERROR_LOG(_Z_ERR_SYSTEM_OUT_OF_MEMORY);
-            _z_transport_tx_mutex_unlock(&ztm->_common);
             return _Z_ERR_SYSTEM_OUT_OF_MEMORY;
         }
         // Encode the message on the expandable wbuf
-        _Z_CLEAN_RETURN_IF_ERR(_z_network_message_encode(&fbf, n_msg), _z_transport_tx_mutex_unlock(&ztm->_common));
+        _Z_CLEAN_RETURN_IF_ERR(_z_network_message_encode(&fbf, n_msg), _z_wbuf_clear(&fbf));
         // Fragment and send the message
         bool is_first = true;
         while (_z_wbuf_len(&fbf) > 0) {
@@ -311,13 +291,13 @@ z_result_t _z_raweth_send_n_msg(_z_session_t *zn, const _z_network_message_t *n_
             // Serialize one fragment
             _Z_CLEAN_RETURN_IF_ERR(
                 __unsafe_z_serialize_zenoh_fragment(&ztm->_common._wbuf, &fbf, reliability, sn, is_first),
-                _z_transport_tx_mutex_unlock(&ztm->_common));
+                _z_wbuf_clear(&fbf));
             // Write the eth header
             _Z_CLEAN_RETURN_IF_ERR(__unsafe_z_raweth_write_header(ztm->_common._link, &ztm->_common._wbuf),
-                                   _z_transport_tx_mutex_unlock(&ztm->_common));
+                                   _z_wbuf_clear(&fbf));
             // Send the wbuf on the socket
             _Z_CLEAN_RETURN_IF_ERR(_z_raweth_link_send_wbuf(ztm->_common._link, &ztm->_common._wbuf),
-                                   _z_transport_tx_mutex_unlock(&ztm->_common));
+                                   _z_wbuf_clear(&fbf));
             // Mark the session that we have transmitted data
             ztm->_common._transmitted = true;
             is_first = false;
@@ -328,8 +308,7 @@ z_result_t _z_raweth_send_n_msg(_z_session_t *zn, const _z_network_message_t *n_
         _Z_INFO("Sending the message required fragmentation feature that is deactivated.");
 #endif
     }
-    _z_transport_tx_mutex_unlock(&ztm->_common);
-    return ret;
+    return _Z_RES_OK;
 }
 
 #else
@@ -344,12 +323,11 @@ z_result_t _z_raweth_send_t_msg(_z_transport_common_t *ztc, const _z_transport_m
     _Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);
 }
 
-z_result_t _z_raweth_send_n_msg(_z_session_t *zn, const _z_network_message_t *n_msg, z_reliability_t reliability,
-                                z_congestion_control_t cong_ctrl) {
+z_result_t __unsafe_z_raweth_send_n_msg(_z_session_t *zn, const _z_network_message_t *n_msg,
+                                        z_reliability_t reliability) {
     _ZP_UNUSED(zn);
     _ZP_UNUSED(n_msg);
     _ZP_UNUSED(reliability);
-    _ZP_UNUSED(cong_ctrl);
     _Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);
 }
 #endif  // Z_FEATURE_RAWETH_TRANSPORT == 1

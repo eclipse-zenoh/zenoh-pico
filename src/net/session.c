@@ -87,28 +87,16 @@ static z_result_t _z_locators_by_scout(const _z_config_t *config, const _z_id_t 
 }
 #endif
 
-static z_result_t _z_locators_by_config(_z_config_t *config, _z_string_svec_t *listen_locators,
+static z_result_t _z_locators_by_config(const _z_config_t *config, _z_string_svec_t *listen_locators,
                                         _z_string_svec_t *connect_locators) {
     _Z_RETURN_IF_ERR(_z_config_get_all(config, listen_locators, Z_CONFIG_LISTEN_KEY));
     _Z_RETURN_IF_ERR(_z_config_get_all(config, connect_locators, Z_CONFIG_CONNECT_KEY));
 
-    size_t listen_len = _z_string_svec_len(listen_locators);
-    size_t connect_len = _z_string_svec_len(connect_locators);
-
-    if ((listen_len == 0) && (connect_len == 0)) {
-        return _Z_RES_OK;
-    }
-
 #if Z_FEATURE_UNICAST_PEER == 0
-    if ((listen_len > 0) && (connect_len > 0)) {
+    if ((_z_string_svec_len(listen_locators) > 0) && (_z_string_svec_len(connect_locators) > 0)) {
         _Z_ERROR_RETURN(_Z_ERR_GENERIC);
     }
 #endif
-
-    if (listen_len > 0) {
-        _zp_config_insert(config, Z_CONFIG_MODE_KEY, Z_CONFIG_MODE_PEER);
-    }
-
     return _Z_RES_OK;
 }
 
@@ -135,17 +123,20 @@ static z_result_t _z_open_inner(_z_session_rc_t *zs, _z_string_t *locator, const
     z_result_t ret = _Z_RES_OK;
     _z_session_t *zn = _Z_RC_IN_VAL(zs);
 
-    ret = _z_new_transport(&zn->_tp, zid, locator, zn->_mode, peer_op, config, &_Z_RC_IN_VAL(zs)->_runtime);
-    if (ret != _Z_RES_OK) {
-        return ret;
-    }
+    _z_session_transport_mutex_lock(zn);
+    ret = _z_new_transport(&zn->_tp, zid, locator, zn->_mode, peer_op, config, &zn->_runtime);
+    _Z_CLEAN_RETURN_IF_ERR(ret, _z_session_transport_mutex_unlock(zn));
     _z_transport_common_t *tc = _z_transport_get_common(&zn->_tp);
     tc->_session = _z_session_rc_clone_as_weak(zs);
     tc->_state = _Z_TRANSPORT_STATE_OPEN;
-    _z_atomic_bool_store(&tc->_tx_ready, true, _z_memory_order_release);
+    _z_transport_publish(&zn->_tp, zn->_mode);
+    _z_session_transport_mutex_unlock(zn);
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 1
     if (zn->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE) {
         ret = _z_interest_pull_resource_from_peers(zn);
+        if (ret != _Z_RES_OK) {
+            _z_session_transport_disconnect(zn);
+        }
     }
 #endif
     return ret;
@@ -509,38 +500,30 @@ z_result_t _z_open_locators(_z_session_rc_t *zn, const _z_string_svec_t *listen_
  * - An error if no primary transport could be established, or if peer policy requires
  *   failure (e.g. exit-on-failure with incomplete connectivity).
  */
-z_result_t _z_open(_z_session_rc_t *zn, _z_config_t *config, const _z_id_t *zid) {
-    z_result_t ret = _Z_RES_OK;
-    _Z_RC_IN_VAL(zn)->_tp._type = _Z_TRANSPORT_NONE;
-
+static z_result_t _z_open_transport(_z_session_rc_t *zn, _z_config_t *config, const _z_id_t *zid) {
     _z_string_svec_t listen_locators = _z_string_svec_null();
     _z_string_svec_t connect_locators = _z_string_svec_null();
 
-    ret = _z_locators_by_config(config, &listen_locators, &connect_locators);
-    if (ret == _Z_RES_OK) {
-        z_whatami_t mode;
-        ret = _z_config_get_mode(config, &mode);
-        if (ret == _Z_RES_OK) {
-            _Z_RC_IN_VAL(zn)->_mode = mode;
-
-            if ((_z_string_svec_len(&listen_locators) > 0) || (_z_string_svec_len(&connect_locators) > 0)) {
-                ret = _z_open_locators(zn, &listen_locators, &connect_locators, zid, config, mode);
-            } else {
-                ret = _z_locators_by_scout(config, zid, &connect_locators);
-                if (ret == _Z_RES_OK) {
-                    if (_z_string_svec_len(&connect_locators) == 0) {
-                        ret = _Z_ERR_SCOUT_NO_RESULTS;
-                    } else {
-                        ret = _z_open_locators(zn, &listen_locators, &connect_locators, zid, config, mode);
-                    }
-                }
-            }
+    z_result_t ret = _z_locators_by_config(config, &listen_locators, &connect_locators);
+    if (ret == _Z_RES_OK && _z_string_svec_len(&listen_locators) == 0 && _z_string_svec_len(&connect_locators) == 0) {
+        ret = _z_locators_by_scout(config, zid, &connect_locators);
+        if (ret == _Z_RES_OK && _z_string_svec_len(&connect_locators) == 0) {
+            ret = _Z_ERR_SCOUT_NO_RESULTS;
         }
     }
+    _Z_SET_IF_OK(ret, _z_open_locators(zn, &listen_locators, &connect_locators, zid, config, _Z_RC_IN_VAL(zn)->_mode));
 
     _z_string_svec_clear(&listen_locators);
     _z_string_svec_clear(&connect_locators);
     return ret;
+}
+
+z_result_t _z_open(_z_session_rc_t *zn, _z_config_t *config, const _z_id_t *zid) {
+    if (_z_config_get(config, Z_CONFIG_LISTEN_KEY) != NULL) {
+        _Z_RETURN_IF_ERR(_zp_config_insert(config, Z_CONFIG_MODE_KEY, Z_CONFIG_MODE_PEER));
+    }
+    _Z_RETURN_IF_ERR(_z_config_get_mode(config, &_Z_RC_IN_VAL(zn)->_mode));
+    return _z_open_transport(zn, config, zid);
 }
 
 #if Z_FEATURE_AUTO_RECONNECT == 1
@@ -564,10 +547,11 @@ _z_fut_fn_result_t _z_client_reopen_task_fn(void *ztc_arg, _z_executor_t *execut
         _z_session_rc_drop(&zs);
         return _z_fut_fn_result_ready();
     }
-    _z_session_transport_mutex_lock(s);
-    z_result_t ret = _z_open(&zs, &s->_config, &s->_local_zid);
-    _z_session_transport_mutex_unlock(s);
+    z_result_t ret = _z_open_transport(&zs, &s->_config, &s->_local_zid);
     if (ret != _Z_RES_OK) {
+        if (_z_transport_tx_kind(tc) != _Z_TX_NONE) {
+            _z_session_transport_disconnect(s);
+        }
         if (ret == _Z_ERR_TRANSPORT_OPEN_FAILED || ret == _Z_ERR_SCOUT_NO_RESULTS ||
             ret == _Z_ERR_TRANSPORT_TX_FAILED || ret == _Z_ERR_TRANSPORT_RX_FAILED ||
             ret == _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED || ret == _Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY) {
@@ -684,27 +668,34 @@ bool _z_session_is_closed(const _z_session_t *session) {
     return _z_atomic_bool_load((_z_atomic_bool_t *)&session->_is_closed, _z_memory_order_acquire);
 }
 
-bool _z_session_has_router_peer(const _z_session_t *session) {
-    if (session->_tp._type == _Z_TRANSPORT_UNICAST_TYPE) {
+bool _z_session_has_router_peer(_z_session_t *session) {
+    _z_transport_common_t *ztc = _z_transport_common_storage(&session->_tp);
+    if (_z_transport_peer_mutex_lock(ztc) != _Z_RES_OK) {
+        return false;
+    }
+    bool found = false;
+    _z_tx_kind_t kind = _z_transport_tx_kind(ztc);
+    if (kind == _Z_TX_UNICAST_CLIENT || kind == _Z_TX_UNICAST_PEER) {
         _z_transport_peer_unicast_slist_t *peers = session->_tp._transport._unicast._peers;
         while (peers != NULL) {
-            _z_transport_peer_unicast_t *peer = _z_transport_peer_unicast_slist_value(peers);
-            if (peer->common._remote_whatami == Z_WHATAMI_ROUTER) {
-                return true;
+            if (_z_transport_peer_unicast_slist_value(peers)->common._remote_whatami == Z_WHATAMI_ROUTER) {
+                found = true;
+                break;
             }
             peers = _z_transport_peer_unicast_slist_next(peers);
         }
-    } else if (session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE) {
+    } else if (kind == _Z_TX_MULTICAST) {
         _z_transport_peer_multicast_slist_t *peers = session->_tp._transport._multicast._peers;
         while (peers != NULL) {
-            _z_transport_peer_multicast_t *peer = _z_transport_peer_multicast_slist_value(peers);
-            if (peer->common._remote_whatami == Z_WHATAMI_ROUTER) {
-                return true;
+            if (_z_transport_peer_multicast_slist_value(peers)->common._remote_whatami == Z_WHATAMI_ROUTER) {
+                found = true;
+                break;
             }
             peers = _z_transport_peer_multicast_slist_next(peers);
         }
     }
-    return false;
+    _z_transport_peer_mutex_unlock(ztc);
+    return found;
 }
 
 _z_session_rc_t _z_session_weak_upgrade_if_open(const _z_session_weak_t *weak) {

@@ -39,7 +39,7 @@ void _z_session_clear(_z_session_t *zn);
 void _z_session_transport_disconnect(_z_session_t *zn);
 z_result_t _z_session_close(_z_session_t *zn);
 
-z_result_t _z_handle_network_message(_z_transport_common_t *transport, _z_zenoh_message_t *z_msg,
+z_result_t _z_handle_network_message(_z_session_weak_t *session, _z_zenoh_message_t *z_msg,
                                      _z_transport_peer_common_t *peer);
 
 #if Z_FEATURE_MULTI_THREAD == 1

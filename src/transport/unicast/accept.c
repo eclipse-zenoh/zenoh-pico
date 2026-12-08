@@ -65,6 +65,10 @@ static void _zp_unicast_dispatch_connected_event(_z_transport_unicast_t *ztu, co
 _z_fut_fn_result_t _zp_unicast_accept_task_fn(void *ctx, _z_executor_t *executor) {
     _ZP_UNUSED(executor);
     _z_transport_unicast_t *ztu = (_z_transport_unicast_t *)ctx;
+    // Opening the listener may have been rolled back before this task's first poll
+    if (ztu->_common._state != _Z_TRANSPORT_STATE_OPEN) {
+        return _z_fut_fn_result_ready();
+    }
     const _z_sys_net_socket_t *socket_ptr = _z_link_get_socket(ztu->_common._link);
     if (socket_ptr == NULL) {
         _Z_ERROR_LOG(_Z_ERR_INVALID);
