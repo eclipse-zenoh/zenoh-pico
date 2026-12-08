@@ -238,7 +238,7 @@ z_result_t _z_session_close(_z_session_t *zn) {
 
 void _z_session_transport_disconnect(_z_session_t *zn) {
     _z_transport_common_t *ztc = _z_transport_common_storage(&zn->_tp);
-    _z_atomic_bool_store(&ztc->_tx_ready, false, _z_memory_order_release);
+    _z_atomic_size_store(&ztc->_tx_kind, _Z_TX_NONE, _z_memory_order_release);
     // Drain in-flight writes before taking the session transport mutex
     (void)_z_transport_tx_mutex_lock(ztc, true);
 #if Z_FEATURE_BATCHING == 1

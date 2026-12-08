@@ -27,22 +27,25 @@
 #include "zenoh-pico/utils/sleep.h"
 
 size_t _z_transport_get_peers_count(_z_transport_t *zt) {
-    size_t count = 0;
-    switch (zt->_type) {
-        case _Z_TRANSPORT_UNICAST_TYPE:
-            _z_transport_peer_mutex_lock(&zt->_transport._unicast._common);
-            count = _z_transport_peer_unicast_slist_len(zt->_transport._unicast._peers);
-            _z_transport_peer_mutex_unlock(&zt->_transport._unicast._common);
-            return count;
-        case _Z_TRANSPORT_MULTICAST_TYPE:
-        case _Z_TRANSPORT_RAWETH_TYPE:
-            _z_transport_peer_mutex_lock(&zt->_transport._multicast._common);
-            count = _z_transport_peer_multicast_slist_len(zt->_transport._multicast._peers);
-            _z_transport_peer_mutex_unlock(&zt->_transport._multicast._common);
-            return count;
-        default:
-            return 0;
+    _z_transport_common_t *ztc = _z_transport_common_storage(zt);
+    if (_z_transport_peer_mutex_lock(ztc) != _Z_RES_OK) {
+        return 0;
     }
+    size_t count = 0;
+    switch (_z_transport_tx_kind(ztc)) {
+        case _Z_TX_UNICAST_CLIENT:
+        case _Z_TX_UNICAST_PEER:
+            count = _z_transport_peer_unicast_slist_len(zt->_transport._unicast._peers);
+            break;
+        case _Z_TX_MULTICAST:
+        case _Z_TX_RAWETH:
+            count = _z_transport_peer_multicast_slist_len(zt->_transport._multicast._peers);
+            break;
+        default:
+            break;
+    }
+    _z_transport_peer_mutex_unlock(ztc);
+    return count;
 }
 
 _z_transport_common_t *_z_transport_get_common(_z_transport_t *zt) {
@@ -84,12 +87,31 @@ z_result_t _z_transport_init(_z_transport_t *zt) {
     memset(zt, 0, sizeof(*zt));
     zt->_type = _Z_TRANSPORT_NONE;
     _z_transport_common_t *ztc = _z_transport_common_storage(zt);
-    _z_atomic_bool_init(&ztc->_tx_ready, false);
+    _z_atomic_size_init(&ztc->_tx_kind, _Z_TX_NONE);
 #if Z_FEATURE_MULTI_THREAD == 1
     _Z_RETURN_IF_ERR(_z_mutex_init(&ztc->_mutex_tx));
     _Z_CLEAN_RETURN_IF_ERR(_z_mutex_rec_init(&ztc->_mutex_peer), _z_mutex_drop(&ztc->_mutex_tx));
 #endif
     return _Z_RES_OK;
+}
+
+void _z_transport_publish(_z_transport_t *zt, z_whatami_t mode) {
+    _z_tx_kind_t kind;
+    switch (zt->_type) {
+        case _Z_TRANSPORT_UNICAST_TYPE:
+            kind = mode == Z_WHATAMI_CLIENT ? _Z_TX_UNICAST_CLIENT : _Z_TX_UNICAST_PEER;
+            break;
+        case _Z_TRANSPORT_MULTICAST_TYPE:
+            kind = _Z_TX_MULTICAST;
+            break;
+        case _Z_TRANSPORT_RAWETH_TYPE:
+            kind = _Z_TX_RAWETH;
+            break;
+        default:
+            kind = _Z_TX_NONE;
+            break;
+    }
+    _z_atomic_size_store(&_z_transport_common_storage(zt)->_tx_kind, kind, _z_memory_order_release);
 }
 
 void _z_transport_clear(_z_transport_t *zt) {

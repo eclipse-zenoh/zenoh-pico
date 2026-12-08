@@ -622,7 +622,7 @@ z_result_t _z_query(const _z_session_rc_t *session, _z_optional_id_t querier_id,
     }
 #if Z_FEATURE_LOCAL_QUERYABLE == 1
     if (ret == _Z_RES_OK && allow_local) {
-        ret = _z_session_deliver_query_locally(zn, &keyexpr->_inner, &params, consolidation, payload, encoding,
+        ret = _z_session_deliver_query_locally(session, &keyexpr->_inner, &params, consolidation, payload, encoding,
                                                attachment, source_info, qid, timeout_ms, qos, implicit_anyke);
     }
 #endif
@@ -657,7 +657,7 @@ uint32_t _z_add_interest(_z_session_t *zn, const _z_declared_keyexpr_t *keyexpr,
     // connected to a router in peer mode)
     if (zn->_mode == Z_WHATAMI_CLIENT || _z_session_has_router_peer(zn)
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 1
-        || (zn->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE)
+        || _z_transport_is_multicast(&zn->_tp)
 #endif
     ) {
         _z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);
@@ -686,7 +686,7 @@ z_result_t _z_remove_interest(_z_session_t *zn, uint32_t interest_id) {
     // Build the declare message to send on the wire (only needed in client mode or multicast transport)
     if (zn->_mode == Z_WHATAMI_CLIENT
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 1
-        || (zn->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE)
+        || _z_transport_is_multicast(&zn->_tp)
 #endif
     ) {
         _z_interest_t interest = _z_make_interest_final(_Z_RC_IN_VAL(sintr)->_id);
