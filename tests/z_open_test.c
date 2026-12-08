@@ -20,7 +20,9 @@
 #define _WINSOCKAPI_
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <pthread.h>
+#include <unistd.h>
 #endif
 
 #include "utils/assert_helpers.h"
@@ -621,6 +623,41 @@ static void test_open_late_joining_endpoint(void) {
 }
 #endif
 
+#if Z_FEATURE_LINK_UDP_MULTICAST == 1 && Z_FEATURE_MULTICAST_TRANSPORT == 1 && !defined(ZENOH_WINDOWS)
+// A UDP multicast listen on an interface that doesn't exist fails before any socket is opened.
+// That failure must not close descriptor 0, which belongs to the application.
+static void test_open_udp_multicast_bad_iface_keeps_fd_0(void) {
+    printf("Running test_open_udp_multicast_bad_iface_keeps_fd_0() ...\n");
+
+    // Put a pipe holding a marker byte on descriptor 0, keeping the original to restore it.
+    int saved_fd_0 = dup(STDIN_FILENO);
+    int pipe_fds[2];
+    const char marker = 'x';
+    ASSERT_TRUE(saved_fd_0 >= 0);
+    ASSERT_TRUE(pipe(pipe_fds) == 0);
+    ASSERT_TRUE(write(pipe_fds[1], &marker, 1) == 1);
+    ASSERT_TRUE(dup2(pipe_fds[0], STDIN_FILENO) == STDIN_FILENO);
+    close(pipe_fds[0]);
+    close(pipe_fds[1]);
+
+    z_owned_config_t c;
+    z_config_default(&c);
+    zp_config_insert(z_loan_mut(c), Z_CONFIG_MODE_KEY, "peer");
+    zp_config_insert(z_loan_mut(c), Z_CONFIG_LISTEN_KEY, "udp/224.0.0.224:7447#iface=zp_no_such_iface");
+
+    z_owned_session_t s;
+    ASSERT_ERR(z_open(&s, z_move(c), NULL), _Z_ERR_TRANSPORT_OPEN_FAILED);
+
+    char value = 0;
+    ASSERT_TRUE(fcntl(STDIN_FILENO, F_GETFD) != -1);
+    ASSERT_TRUE(read(STDIN_FILENO, &value, 1) == 1);
+    ASSERT_TRUE(value == marker);
+
+    ASSERT_TRUE(dup2(saved_fd_0, STDIN_FILENO) == STDIN_FILENO);
+    close(saved_fd_0);
+}
+#endif
+
 int main(void) {
 #if defined(Z_FEATURE_UNSTABLE_API)
     test_open_timeout_single_locator();
@@ -645,6 +682,10 @@ int main(void) {
 
 #if defined(Z_FEATURE_UNSTABLE_API)
     test_open_late_joining_endpoint();
+#endif
+
+#if Z_FEATURE_LINK_UDP_MULTICAST == 1 && Z_FEATURE_MULTICAST_TRANSPORT == 1 && !defined(ZENOH_WINDOWS)
+    test_open_udp_multicast_bad_iface_keeps_fd_0();
 #endif
 
     return 0;
