@@ -66,6 +66,17 @@ static inline bool _z_write_filter_peer_allowed(const _z_write_filter_ctx_t *ctx
     return ((peer == NULL) && ctx->allow_local) || ((peer != NULL) && ctx->allow_remote);
 }
 
+static void _z_write_filter_declare_target(_z_write_filter_ctx_t *ctx, _z_transport_peer_common_t *peer, uint32_t id,
+                                           const _z_keyexpr_t *key, bool complete) {
+    // A redeclaration can change a queryable's completeness
+    _z_filter_target_t target = {.decl_id = id, .peer = (uintptr_t)peer};
+    ctx->targets = _z_filter_target_slist_drop_first_filter(ctx->targets, _z_filter_target_eq, &target);
+    if (_z_write_filter_peer_allowed(ctx, peer) &&
+        (!ctx->is_complete || (complete && (ctx->is_aggregate || _z_keyexpr_includes(key, &ctx->key))))) {
+        _z_write_filter_push_target(ctx, peer, id);
+    }
+}
+
 static void _z_write_filter_ctx_update_state(_z_write_filter_ctx_t *ctx) {
     uint8_t prev_state = ctx->state;
     ctx->state = (ctx->targets == NULL && ctx->local_targets == 0) ? WRITE_FILTER_ACTIVE : WRITE_FILTER_OFF;
@@ -122,6 +133,20 @@ static z_result_t _z_write_filter_session_register(_z_session_t *session, _z_wri
     }
     registration->next = session->_write_filters;
     session->_write_filters = registration;
+
+    // Seed remote matches before disconnect can remove their declarations. No matching listeners exist yet.
+    _z_write_filter_mutex_lock(ctx);
+    uint8_t type =
+        ctx->target_type == _Z_WRITE_FILTER_QUERYABLE ? _Z_DECLARE_TYPE_QUERYABLE : _Z_DECLARE_TYPE_SUBSCRIBER;
+    for (_z_declare_data_slist_t *it = session->_remote_declares; it != NULL; it = _z_declare_data_slist_next(it)) {
+        _z_declare_data_t *decl = _z_declare_data_slist_value(it);
+        if (decl->_type == type && (ctx->is_aggregate ? _z_keyexpr_equals(&ctx->key, &decl->_key)
+                                                      : _z_keyexpr_intersects(&ctx->key, &decl->_key))) {
+            _z_write_filter_declare_target(ctx, decl->_peer, decl->_id, &decl->_key, decl->_complete);
+        }
+    }
+    _z_write_filter_ctx_update_state(ctx);
+    _z_write_filter_mutex_unlock(ctx);
 
 #if (Z_FEATURE_LOCAL_SUBSCRIBER == 1) || (Z_FEATURE_LOCAL_QUERYABLE == 1)
     if (ctx->allow_local) {
@@ -198,15 +223,7 @@ static void _z_write_filter_callback(const _z_interest_msg_t *msg, _z_transport_
     switch (msg->type) {
         case _Z_INTEREST_MSG_TYPE_DECL_SUBSCRIBER:
         case _Z_INTEREST_MSG_TYPE_DECL_QUERYABLE: {
-            // the message might be a redeclare - so we need to remove the previous one first
-            _z_filter_target_t target = {.decl_id = msg->id, .peer = (uintptr_t)peer};
-            ctx->targets = _z_filter_target_slist_drop_first_filter(ctx->targets, _z_filter_target_eq, &target);
-            bool peer_allowed = _z_write_filter_peer_allowed(ctx, peer);
-            if (peer_allowed &&
-                (!ctx->is_complete ||
-                 (msg->is_complete && (ctx->is_aggregate || _z_keyexpr_includes(msg->key, &ctx->key))))) {
-                _z_write_filter_push_target(ctx, peer, msg->id);
-            }
+            _z_write_filter_declare_target(ctx, peer, msg->id, msg->key, msg->is_complete);
             break;
         }
         case _Z_INTEREST_MSG_TYPE_UNDECL_SUBSCRIBER:

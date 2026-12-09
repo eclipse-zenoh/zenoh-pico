@@ -673,8 +673,6 @@ uint32_t _z_add_interest(_z_session_t *zn, const _z_declared_keyexpr_t *keyexpr,
 #endif
         _z_n_msg_clear(&n_msg);
     }
-    // Replay declares
-    _z_interest_replay_declare(zn, &intr);
     return intr._id;
 }
 

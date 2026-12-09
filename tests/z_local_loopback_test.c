@@ -28,6 +28,7 @@
 #include "zenoh-pico/net/primitives.h"
 #include "zenoh-pico/net/reply.h"
 #include "zenoh-pico/protocol/core.h"
+#include "zenoh-pico/session/interest.h"
 #include "zenoh-pico/session/keyexpr.h"
 #include "zenoh-pico/session/loopback.h"
 #include "zenoh-pico/session/query.h"
@@ -767,7 +768,34 @@ static void test_queryable_remote_only_origin(void) {
     cleanup_session();
 }
 
+#if Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_INTEREST == 1 && Z_FEATURE_MATCHING == 1
+static void test_publisher_keeps_match_from_remaining_peer(void) {
+    setup_session();
+    g_session._mode = Z_WHATAMI_PEER;
+    _z_transport_peer_common_t first = {0}, second = {0};
+    _z_wireexpr_t wire = {._suffix = _z_string_alias_str("test/match")};
+    _z_n_msg_declare_t declare = {._decl = _z_make_decl_subscriber(&wire, 1)};
+    assert(_z_interest_process_declares(&g_session, &declare, &first) == Z_OK);
+    assert(_z_interest_process_declares(&g_session, &declare, &second) == Z_OK);
+    _z_interest_peer_disconnected(&g_session, &first);
+
+    z_view_keyexpr_t key;
+    assert(z_view_keyexpr_from_str(&key, "test/match") == Z_OK);
+    z_owned_publisher_t pub;
+    assert(z_declare_publisher(&g_session_rc, &pub, z_loan(key), NULL) == Z_OK);
+    z_matching_status_t status;
+    assert(z_publisher_get_matching_status(z_loan(pub), &status) == Z_OK && status.matching);
+    _z_interest_peer_disconnected(&g_session, &second);
+    assert(z_publisher_get_matching_status(z_loan(pub), &status) == Z_OK && !status.matching);
+    z_drop(z_move(pub));
+    cleanup_session();
+}
+#endif
+
 int main(void) {
+#if Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_INTEREST == 1 && Z_FEATURE_MATCHING == 1
+    test_publisher_keeps_match_from_remaining_peer();
+#endif
     test_put_local_only_single();
     test_put_local_only_via_api();
     test_put_local_and_remote_via_api();

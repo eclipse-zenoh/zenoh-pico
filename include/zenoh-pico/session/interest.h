@@ -43,7 +43,6 @@ z_result_t _z_interest_process_interest(_z_session_t *zn, const _z_wireexpr_t *w
 z_result_t _z_interest_push_declarations_to_peer(_z_session_t *zn, _z_transport_peer_common_t *peer);
 z_result_t _z_interest_pull_resource_from_peers(_z_session_t *zn);
 void _z_interest_peer_disconnected(_z_session_t *zn, _z_transport_peer_common_t *peer);
-void _z_interest_replay_declare(_z_session_t *zn, _z_session_interest_t *interest);
 
 #ifdef __cplusplus
 }
