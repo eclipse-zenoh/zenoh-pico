@@ -769,7 +769,20 @@ static void test_queryable_remote_only_origin(void) {
 }
 
 #if Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_INTEREST == 1 && Z_FEATURE_MATCHING == 1
-static void test_publisher_keeps_match_from_remaining_peer(void) {
+typedef struct {
+    z_owned_publisher_t pub;
+    bool undeclared;
+} unmatch_context_t;
+
+static void undeclare_on_unmatch(const z_matching_status_t *status, void *arg) {
+    if (!status->matching) {
+        unmatch_context_t *ctx = arg;
+        assert(z_undeclare_publisher(z_move(ctx->pub)) == Z_OK);
+        ctx->undeclared = true;
+    }
+}
+
+static void test_publisher_matching_on_peer_disconnect(void) {
     setup_session();
     g_session._mode = Z_WHATAMI_PEER;
     _z_transport_peer_common_t first = {0}, second = {0};
@@ -778,6 +791,9 @@ static void test_publisher_keeps_match_from_remaining_peer(void) {
     assert(_z_interest_process_declares(&g_session, &declare, &first) == Z_OK);
     assert(_z_interest_process_declares(&g_session, &declare, &second) == Z_OK);
     _z_interest_peer_disconnected(&g_session, &first);
+    // The first peer's late undeclare must preserve the second peer's match for the same subscriber ID
+    _z_declaration_t undeclare = _z_make_undecl_subscriber(1, NULL);
+    assert(_z_interest_process_undeclares(&g_session, &undeclare, &first) == Z_OK);
 
     z_view_keyexpr_t key;
     assert(z_view_keyexpr_from_str(&key, "test/match") == Z_OK);
@@ -785,8 +801,20 @@ static void test_publisher_keeps_match_from_remaining_peer(void) {
     assert(z_declare_publisher(&g_session_rc, &pub, z_loan(key), NULL) == Z_OK);
     z_matching_status_t status;
     assert(z_publisher_get_matching_status(z_loan(pub), &status) == Z_OK && status.matching);
+
+    unmatch_context_t ctx = {0};
+    z_owned_publisher_t observer;
+    assert(z_declare_publisher(&g_session_rc, &ctx.pub, z_loan(key), NULL) == Z_OK);
+    assert(z_declare_publisher(&g_session_rc, &observer, z_loan(key), NULL) == Z_OK);
+    z_owned_closure_matching_status_t cb;
+    assert(z_closure_matching_status(&cb, undeclare_on_unmatch, NULL, &ctx) == Z_OK);
+    assert(z_publisher_declare_background_matching_listener(z_loan(observer), z_move(cb)) == Z_OK);
+
+    // On the last disconnect, pub must lose its match even if the observer's callback undeclares another publisher
     _z_interest_peer_disconnected(&g_session, &second);
+    assert(ctx.undeclared);
     assert(z_publisher_get_matching_status(z_loan(pub), &status) == Z_OK && !status.matching);
+    z_drop(z_move(observer));
     z_drop(z_move(pub));
     cleanup_session();
 }
@@ -794,7 +822,7 @@ static void test_publisher_keeps_match_from_remaining_peer(void) {
 
 int main(void) {
 #if Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_INTEREST == 1 && Z_FEATURE_MATCHING == 1
-    test_publisher_keeps_match_from_remaining_peer();
+    test_publisher_matching_on_peer_disconnect();
 #endif
     test_put_local_only_single();
     test_put_local_only_via_api();
