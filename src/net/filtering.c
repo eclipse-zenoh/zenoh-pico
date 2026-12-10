@@ -232,6 +232,10 @@ static void _z_write_filter_callback(const _z_interest_msg_t *msg, _z_transport_
             ctx->targets = _z_filter_target_slist_drop_first_filter(ctx->targets, _z_filter_target_eq, &target);
         } break;
         case _Z_INTEREST_MSG_TYPE_CONNECTION_DROPPED: {
+            if (peer == NULL) {
+                _z_filter_target_slist_free(&ctx->targets);
+                break;
+            }
             _z_filter_target_t target = {.decl_id = 0, .peer = (uintptr_t)peer};
             ctx->targets = _z_filter_target_slist_drop_all_filter(ctx->targets, _z_filter_target_peer_eq, &target);
         } break;

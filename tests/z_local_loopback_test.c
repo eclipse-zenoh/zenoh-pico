@@ -818,11 +818,41 @@ static void test_publisher_matching_on_peer_disconnect(void) {
     z_drop(z_move(pub));
     cleanup_session();
 }
+
+static void test_transport_disconnect_preserves_local_match(void) {
+    setup_session();
+    g_session._mode = Z_WHATAMI_PEER;
+    _z_transport_peer_common_t peer = {0};
+    _z_wireexpr_t wire = {._suffix = _z_string_alias_str("test/match")};
+    _z_n_msg_declare_t declare = {._decl = _z_make_decl_subscriber(&wire, 1)};
+    assert(_z_interest_process_declares(&g_session, &declare, &peer) == Z_OK);
+
+    z_view_keyexpr_t key;
+    z_owned_publisher_t pub;
+    assert(z_view_keyexpr_from_str(&key, "test/match") == Z_OK);
+    assert(z_declare_publisher(&g_session_rc, &pub, z_loan(key), NULL) == Z_OK);
+    z_matching_status_t status;
+    assert(z_publisher_get_matching_status(z_loan(pub), &status) == Z_OK && status.matching);
+    z_owned_closure_sample_t callback;
+    z_owned_subscriber_t local_sub;
+    assert(z_closure_sample(&callback, NULL, NULL, NULL) == Z_OK);
+    assert(z_declare_subscriber(&g_session_rc, &local_sub, z_loan(key), z_move(callback), NULL) == Z_OK);
+
+    // Losing the transport must preserve the match with the local subscriber
+    _z_interest_transport_disconnected(&g_session);
+    assert(_z_declare_data_slist_is_empty(g_session._remote_declares));
+    assert(z_publisher_get_matching_status(z_loan(pub), &status) == Z_OK && status.matching);
+    z_drop(z_move(local_sub));
+    assert(z_publisher_get_matching_status(z_loan(pub), &status) == Z_OK && !status.matching);
+    z_drop(z_move(pub));
+    cleanup_session();
+}
 #endif
 
 int main(void) {
 #if Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_INTEREST == 1 && Z_FEATURE_MATCHING == 1
     test_publisher_matching_on_peer_disconnect();
+    test_transport_disconnect_preserves_local_match();
 #endif
     test_put_local_only_single();
     test_put_local_only_via_api();

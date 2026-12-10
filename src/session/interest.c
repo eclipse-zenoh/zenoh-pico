@@ -579,9 +579,13 @@ void _z_interest_peer_disconnected(_z_session_t *zn, _z_transport_peer_common_t 
     if (_z_session_mutex_lock_if_open(zn) != _Z_RES_OK) {
         return;
     }
-    _z_declare_data_t target = {._peer = peer};
-    zn->_remote_declares =
-        _z_declare_data_slist_drop_all_filter(zn->_remote_declares, _z_declare_data_peer_eq, &target);
+    if (peer == NULL) {
+        _z_declare_data_slist_free(&zn->_remote_declares);
+    } else {
+        _z_declare_data_t target = {._peer = peer};
+        zn->_remote_declares =
+            _z_declare_data_slist_drop_all_filter(zn->_remote_declares, _z_declare_data_peer_eq, &target);
+    }
     _z_interest_cursor_t cursor = {.next_interest = zn->_local_interests, .next_cursor = zn->_disconnect_cursors};
     zn->_disconnect_cursors = &cursor;
     _z_interest_msg_t msg = {.id = 0, .type = _Z_INTEREST_MSG_TYPE_CONNECTION_DROPPED};
