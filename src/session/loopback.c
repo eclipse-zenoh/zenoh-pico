@@ -19,6 +19,7 @@
 #include "zenoh-pico/config.h"
 #include "zenoh-pico/session/interest.h"
 #include "zenoh-pico/session/keyexpr.h"
+#include "zenoh-pico/session/push.h"
 #include "zenoh-pico/session/query.h"
 #include "zenoh-pico/session/queryable.h"
 #include "zenoh-pico/session/reply.h"
@@ -28,51 +29,21 @@
 #include "zenoh-pico/transport/common/tx.h"
 #include "zenoh-pico/utils/locality.h"
 
-#if defined(Z_TEST_HOOKS)
-static _z_session_transport_override_fn _z_transport_common_override = NULL;
-
-void _z_session_set_transport_common_override(_z_session_transport_override_fn fn) {
-    _z_transport_common_override = fn;
+#if Z_FEATURE_QUERY == 1 || (Z_FEATURE_QUERYABLE == 1 && Z_FEATURE_LOCAL_QUERYABLE == 1)
+static z_result_t _z_handle_local_message(const _z_session_rc_t *session, _z_network_message_t *msg) {
+    // The caller holds the session throughout synchronous delivery
+    _z_session_weak_t weak;
+    _z_session_rc_to_weak_inner(session, &weak);
+    return _z_handle_network_message(&weak, msg, NULL);
 }
 #endif
-
-#if Z_FEATURE_SUBSCRIPTION == 1 || Z_FEATURE_QUERYABLE == 1
-static _z_transport_common_t *_z_session_get_transport_common(_z_session_t *zn) {
-#if defined(Z_TEST_HOOKS)
-    if (_z_transport_common_override != NULL) {
-        _z_transport_common_t *override = _z_transport_common_override(zn);
-        if (override != NULL) {
-            return override;
-        }
-    }
-#endif
-    switch (zn->_tp._type) {
-        case _Z_TRANSPORT_UNICAST_TYPE:
-            return &zn->_tp._transport._unicast._common;
-        case _Z_TRANSPORT_MULTICAST_TYPE:
-            return &zn->_tp._transport._multicast._common;
-        case _Z_TRANSPORT_RAWETH_TYPE:
-            return &zn->_tp._transport._raweth._common;
-        default:
-            break;
-    }
-    return NULL;
-}
-
-#else
-static _z_transport_common_t *_z_session_get_transport_common(_z_session_t *zn) {
-    _ZP_UNUSED(zn);
-    return NULL;
-}
-#endif  // Z_FEATURE_SUBSCRIPTION == 1 || Z_FEATURE_QUERYABLE == 1
 
 #if Z_FEATURE_SUBSCRIPTION == 1 && Z_FEATURE_LOCAL_SUBSCRIBER == 1
 z_result_t _z_session_deliver_push_locally(_z_session_t *zn, const _z_keyexpr_t *keyexpr, _z_bytes_t *payload,
                                            _z_encoding_t *encoding, z_sample_kind_t kind, _z_n_qos_t qos,
                                            const _z_timestamp_t *timestamp, _z_bytes_t *attachment,
                                            z_reliability_t reliability, const _z_source_info_t *source_info) {
-    _z_transport_common_t *transport = _z_session_get_transport_common(zn);
-    if (transport == NULL) {
+    if (_z_transport_tx_kind(_z_transport_common_storage(&zn->_tp)) == _Z_TX_NONE) {
         return _Z_ERR_INVALID;
     }
 
@@ -96,7 +67,7 @@ z_result_t _z_session_deliver_push_locally(_z_session_t *zn, const _z_keyexpr_t 
             return _Z_ERR_INVALID;
     }
 
-    return _z_handle_network_message(transport, &msg, NULL);
+    return _z_trigger_push(zn, &msg._body._push, msg._reliability, NULL);
 }
 #else
 z_result_t _z_session_deliver_push_locally(_z_session_t *zn, const _z_keyexpr_t *keyexpr, _z_bytes_t *payload,
@@ -118,13 +89,12 @@ z_result_t _z_session_deliver_push_locally(_z_session_t *zn, const _z_keyexpr_t 
 #endif  // Z_FEATURE_SUBSCRIPTION == 1
 
 #if Z_FEATURE_QUERYABLE == 1 && Z_FEATURE_LOCAL_QUERYABLE == 1
-z_result_t _z_session_deliver_query_locally(_z_session_t *zn, const _z_keyexpr_t *keyexpr, const _z_slice_t *parameters,
-                                            z_consolidation_mode_t consolidation, _z_bytes_t *payload,
-                                            _z_encoding_t *encoding, _z_bytes_t *attachment,
+z_result_t _z_session_deliver_query_locally(const _z_session_rc_t *zn, const _z_keyexpr_t *keyexpr,
+                                            const _z_slice_t *parameters, z_consolidation_mode_t consolidation,
+                                            _z_bytes_t *payload, _z_encoding_t *encoding, _z_bytes_t *attachment,
                                             const _z_source_info_t *source_info, _z_zint_t qid, uint64_t timeout_ms,
                                             _z_n_qos_t qos, bool implicit_anyke) {
-    _z_transport_common_t *transport = _z_session_get_transport_common(zn);
-    if (transport == NULL) {
+    if (_z_transport_tx_kind(_z_transport_common_storage(&_Z_RC_IN_VAL(zn)->_tp)) == _Z_TX_NONE) {
         return _Z_ERR_INVALID;
     }
 
@@ -138,12 +108,12 @@ z_result_t _z_session_deliver_query_locally(_z_session_t *zn, const _z_keyexpr_t
     _z_n_msg_make_query(&msg, &wireexpr, &parameters2, qid, Z_RELIABILITY_DEFAULT, consolidation, &payload2, &encoding2,
                         timeout_ms, &attachment2, qos, source_info, implicit_anyke);
 
-    return _z_handle_network_message(transport, &msg, NULL);
+    return _z_handle_local_message(zn, &msg);
 }
 #else
-z_result_t _z_session_deliver_query_locally(_z_session_t *zn, const _z_keyexpr_t *keyexpr, const _z_slice_t *parameters,
-                                            z_consolidation_mode_t consolidation, _z_bytes_t *payload,
-                                            _z_encoding_t *encoding, _z_bytes_t *attachment,
+z_result_t _z_session_deliver_query_locally(const _z_session_rc_t *zn, const _z_keyexpr_t *keyexpr,
+                                            const _z_slice_t *parameters, z_consolidation_mode_t consolidation,
+                                            _z_bytes_t *payload, _z_encoding_t *encoding, _z_bytes_t *attachment,
                                             const _z_source_info_t *source_info, _z_zint_t qid, uint64_t timeout_ms,
                                             _z_n_qos_t qos, bool implicit_anyke) {
     _ZP_UNUSED(zn);
@@ -168,8 +138,7 @@ z_result_t _z_session_deliver_reply_locally(const _z_query_t *query, const _z_se
                                             _z_encoding_t *encoding, z_sample_kind_t kind, _z_n_qos_t qos,
                                             const _z_timestamp_t *timestamp, _z_bytes_t *attachment,
                                             const _z_source_info_t *source_info) {
-    _z_transport_common_t *transport = _z_session_get_transport_common(_Z_RC_IN_VAL(zn));
-    if (transport == NULL) {
+    if (_z_transport_tx_kind(_z_transport_common_storage(&_Z_RC_IN_VAL(zn)->_tp)) == _Z_TX_NONE) {
         return _Z_ERR_INVALID;
     }
 
@@ -194,13 +163,12 @@ z_result_t _z_session_deliver_reply_locally(const _z_query_t *query, const _z_se
             return _Z_ERR_INVALID;
     }
 
-    return _z_handle_network_message(transport, &msg, NULL);
+    return _z_handle_local_message(zn, &msg);
 }
 
 z_result_t _z_session_deliver_reply_err_locally(const _z_query_t *query, const _z_session_rc_t *zn, _z_bytes_t *payload,
                                                 _z_encoding_t *encoding, _z_n_qos_t qos) {
-    _z_transport_common_t *transport = _z_session_get_transport_common(_Z_RC_IN_VAL(zn));
-    if (transport == NULL) {
+    if (_z_transport_tx_kind(_z_transport_common_storage(&_Z_RC_IN_VAL(zn)->_tp)) == _Z_TX_NONE) {
         return _Z_ERR_INVALID;
     }
 
@@ -210,7 +178,7 @@ z_result_t _z_session_deliver_reply_err_locally(const _z_query_t *query, const _
     _z_network_message_t msg;
     _z_n_msg_make_reply_err(&msg, &_Z_RC_IN_VAL(zn)->_local_zid, query->_request_id, Z_RELIABILITY_DEFAULT, qos,
                             &payload2, &encoding2, NULL);
-    return _z_handle_network_message(transport, &msg, NULL);
+    return _z_handle_local_message(zn, &msg);
 }
 
 z_result_t _z_session_deliver_reply_final_locally(_z_session_t *zn, _z_zint_t rid) {

@@ -18,6 +18,7 @@
 #include <assert.h>
 #include <stdint.h>
 
+#include "zenoh-pico/collections/atomic.h"
 #include "zenoh-pico/collections/element.h"
 #include "zenoh-pico/collections/refcount.h"
 #include "zenoh-pico/collections/slice.h"
@@ -148,6 +149,14 @@ typedef enum _z_transport_state_t {
     _Z_TRANSPORT_STATE_OPEN = 2,
 } _z_transport_state_t;
 
+typedef enum {
+    _Z_TX_NONE,
+    _Z_TX_UNICAST_CLIENT,
+    _Z_TX_UNICAST_PEER,
+    _Z_TX_MULTICAST,
+    _Z_TX_RAWETH,
+} _z_tx_kind_t;
+
 // Handles to the transport tasks, stored at predefined positions.
 // Used by the reconnect task to resume them after a successful reconnection.
 // Index via _Z_TRANSPORT_TASK_* constants defined below.
@@ -187,6 +196,8 @@ typedef struct {
     // Here we assume the value is set only by the session _z_open
     // and after it only read by the transport tasks, so we don't need to make it atomic or protect it with mutexes.
     _z_transport_state_t _state;
+    // Published after setup, withdrawn before teardown drains the TX mutex
+    _z_atomic_size_t _tx_kind;
 #if Z_FEATURE_AUTO_RECONNECT == 1
     _z_transport_tasks_t _tasks;
 #endif
@@ -283,13 +294,32 @@ typedef struct {
     uint8_t _seq_num_res;
 } _z_transport_multicast_establish_param_t;
 
+#if defined(Z_TEST_HOOKS)
+typedef bool (*_z_unicast_peer_alloc_fail_fn)(_z_transport_unicast_t *ztu);
+void _z_unicast_set_peer_alloc_fail_hook(_z_unicast_peer_alloc_fail_fn fn);
+#endif
+
 z_result_t _z_transport_peer_unicast_add(_z_transport_unicast_t *ztu, _z_transport_unicast_establish_param_t *param,
                                          _z_sys_net_socket_t socket, bool owns_socket,
                                          _z_transport_peer_unicast_t **output_peer);
+// All variants start with this common prefix; its mutexes remain valid while the transport is disconnected
+static inline _z_transport_common_t *_z_transport_common_storage(_z_transport_t *zt) {
+    return &zt->_transport._unicast._common;
+}
 _z_transport_common_t *_z_transport_get_common(_z_transport_t *zt);
+static inline _z_tx_kind_t _z_transport_tx_kind(_z_transport_common_t *ztc) {
+    return (_z_tx_kind_t)_z_atomic_size_load(&ztc->_tx_kind, _z_memory_order_acquire);
+}
+static inline bool _z_transport_is_multicast(_z_transport_t *zt) {
+    return _z_transport_tx_kind(_z_transport_common_storage(zt)) == _Z_TX_MULTICAST;
+}
+void _z_transport_publish(_z_transport_t *zt, z_whatami_t mode);
 size_t _z_transport_get_peers_count(_z_transport_t *zt);
 z_result_t _z_transport_close(_z_transport_t *zt, uint8_t reason);
+z_result_t _z_transport_init(_z_transport_t *zt);
+// Release connection resources once TX can no longer use them
 void _z_transport_clear(_z_transport_t *zt);
+void _z_transport_destroy(_z_transport_t *zt);
 void _z_transport_free(_z_transport_t **zt);
 
 static inline void _z_transport_get_link_properties(const _z_transport_common_t *transport, uint16_t *mtu,
@@ -304,40 +334,24 @@ static inline void _z_transport_get_link_properties(const _z_transport_common_t 
     }
 }
 
-static inline bool _z_transport_batch_hold_tx_mutex(void) {
-#if Z_FEATURE_BATCHING == 1 && Z_FEATURE_BATCH_TX_MUTEX == 1
-    return true;
-#else
-    return false;
-#endif
-}
-
-static inline bool _z_transport_batch_hold_peer_mutex(void) {
-#if Z_FEATURE_BATCHING == 1 && Z_FEATURE_BATCH_PEER_MUTEX == 1
-    return true;
-#else
-    return false;
-#endif
-}
-
 #if Z_FEATURE_BATCHING == 1
-z_result_t _z_transport_start_batching(_z_transport_t *zt);
-z_result_t _z_transport_stop_batching(_z_transport_t *zt);
-
+z_result_t _z_transport_start_batching(_z_session_t *session);
 #endif  // Z_FEATURE_BATCHING == 1
+
+static inline z_result_t _z_transport_tx_check_ready(_z_transport_common_t *ztc) {
+    if (_z_transport_tx_kind(ztc) == _Z_TX_NONE) {
+        return _Z_ERR_TRANSPORT_NOT_AVAILABLE;
+    }
+    return _Z_RES_OK;
+}
 
 #if Z_FEATURE_MULTI_THREAD == 1
 static inline z_result_t _z_transport_tx_mutex_lock(_z_transport_common_t *ztc, bool block) {
-    if (block) {
-        _z_mutex_lock(&ztc->_mutex_tx);
-        return _Z_RES_OK;
-    } else {
-        return _z_mutex_try_lock(&ztc->_mutex_tx);
-    }
+    return block ? _z_mutex_lock(&ztc->_mutex_tx) : _z_mutex_try_lock(&ztc->_mutex_tx);
 }
-static inline void _z_transport_tx_mutex_unlock(_z_transport_common_t *ztc) { _z_mutex_unlock(&ztc->_mutex_tx); }
-static inline void _z_transport_peer_mutex_lock(_z_transport_common_t *ztc) {
-    (void)_z_mutex_rec_lock(&ztc->_mutex_peer);
+static inline void _z_transport_tx_mutex_unlock(_z_transport_common_t *ztc) { (void)_z_mutex_unlock(&ztc->_mutex_tx); }
+static inline z_result_t _z_transport_peer_mutex_lock(_z_transport_common_t *ztc) {
+    return _z_mutex_rec_lock(&ztc->_mutex_peer);
 }
 static inline void _z_transport_peer_mutex_unlock(_z_transport_common_t *ztc) {
     (void)_z_mutex_rec_unlock(&ztc->_mutex_peer);
@@ -349,9 +363,24 @@ static inline z_result_t _z_transport_tx_mutex_lock(_z_transport_common_t *ztc, 
     return _Z_RES_OK;
 }
 static inline void _z_transport_tx_mutex_unlock(_z_transport_common_t *ztc) { _ZP_UNUSED(ztc); }
-static inline void _z_transport_peer_mutex_lock(_z_transport_common_t *ztc) { _ZP_UNUSED(ztc); }
+static inline z_result_t _z_transport_peer_mutex_lock(_z_transport_common_t *ztc) {
+    _ZP_UNUSED(ztc);
+    return _Z_RES_OK;
+}
 static inline void _z_transport_peer_mutex_unlock(_z_transport_common_t *ztc) { _ZP_UNUSED(ztc); }
 #endif  // Z_FEATURE_MULTI_THREAD == 1
+
+// Connectivity readers inspect the type and the corresponding peer list under the same mutex
+static inline void _z_transport_set_type(_z_transport_t *zt, _z_transport_type_t type) {
+#if Z_FEATURE_CONNECTIVITY == 1 && Z_FEATURE_MULTI_THREAD == 1
+    _z_transport_common_t *tc = _z_transport_common_storage(zt);
+    _z_transport_peer_mutex_lock(tc);
+    zt->_type = type;
+    _z_transport_peer_mutex_unlock(tc);
+#else
+    zt->_type = type;
+#endif
+}
 
 #ifdef __cplusplus
 }

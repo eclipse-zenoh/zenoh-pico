@@ -15,8 +15,8 @@ LIVELINESS_TOKEN_ALIVE_MESSAGES = ["[LivelinessSubscriber] New alive token"]
 LIVELINESS_TOKEN_DROP_MESSAGES = ["[LivelinessSubscriber] Dropped token"]
 SUBSCRIBER_RECEIVE_MESSAGES = ["[Subscriber] Received"]
 ROUTER_ERROR_MESSAGE = "ERROR"
-WRITE_FILTER_OFF_MESSAGE = "write filter state: 1"
-WRITE_FILTER_ACTIVE_MESSAGE = "write filter state: 0"
+WRITE_FILTER_OFF_MESSAGES = ["write filter state: 1"]
+WRITE_FILTER_ACTIVE_MESSAGES = ["write filter state: 0"]
 ROUTER_PORT = "7447"
 ZENOH_PORT = "7448"
 TOXIPROXY_API = "http://127.0.0.1:8474"
@@ -334,12 +334,14 @@ def test_pub_sub_survive_router_restart(router_command, pub_command, sub_command
         # Start publisher
         run_background(pub_command, pub_output, pub_ps)
         wait_connect(pub_output)   # session up from pub side
-        pub_output.clear()
 
         # Confirm baseline delivery before restart
         print("Verifying baseline delivery...")
         if not wait_messages(sub_output, SUBSCRIBER_RECEIVE_MESSAGES):
             raise Exception("Baseline: subscriber did not receive any sample.")
+        if not wait_messages(pub_output, WRITE_FILTER_OFF_MESSAGES):
+            raise Exception("Baseline: publisher did not match the subscriber.")
+        pub_output.clear()
         sub_output.clear()
 
         # Restart router
@@ -347,24 +349,16 @@ def test_pub_sub_survive_router_restart(router_command, pub_command, sub_command
         terminate_processes(router_ps)
         time.sleep(timeout)
 
-        # Both client logs should eventually show disconnect; don't hard-fail if only one shows it
-        try:
-            wait_disconnect(pub_output)
-            pub_output.clear()
-        except Exception:
-            pass
-        try:
-            wait_disconnect(sub_output)
-            sub_output.clear()
-        except Exception:
-            pass
+        if not wait_messages(pub_output, WRITE_FILTER_ACTIVE_MESSAGES):
+            raise Exception("Publisher kept its match after the router stopped.")
+        pub_output.clear()
+        sub_output.clear()
 
         run_background(router_command, router_output, router_ps)
         time.sleep(ROUTER_INIT_TIMEOUT_S)
 
         # Reconnect
         wait_reconnect(pub_output)
-        #pub_output.clear()
         wait_reconnect(sub_output)
         sub_output.clear()
 
@@ -372,8 +366,8 @@ def test_pub_sub_survive_router_restart(router_command, pub_command, sub_command
         print("Verifying delivery after router restart...")
         if not wait_messages(sub_output, SUBSCRIBER_RECEIVE_MESSAGES):
             raise Exception("After restart: subscriber did not receive any sample.")
-        if not wait_messages(pub_output, WRITE_FILTER_OFF_MESSAGE):
-            raise Exception("After restart: write filter state not updated to off.")
+        if not wait_messages(pub_output, WRITE_FILTER_OFF_MESSAGES):
+            raise Exception("Publisher did not match the subscriber after reconnection.")
 
         check_router_errors(router_output)
         print("Pub/Sub flow across router restart: PASSED")
@@ -445,7 +439,7 @@ def test_pub_before_restart_then_new_sub(router_command, pub_command, sub_comman
                 "existed before. This matches the issue where publisher stays in writer-side "
                 "filtering and never resends interest."
             )
-        if not wait_messages(pub_output, WRITE_FILTER_OFF_MESSAGE):
+        if not wait_messages(pub_output, WRITE_FILTER_OFF_MESSAGES):
             raise Exception("After restart: write filter state not updated to off.")
 
         check_router_errors(router_output)

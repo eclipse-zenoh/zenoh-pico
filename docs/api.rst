@@ -682,6 +682,9 @@ See details at :ref:`owned_types_concept`
     Function pointer type for handling matching status response.
     Represents a callback function that is invoked when a matching status was changed.
 
+    Zenoh-Pico does not guarantee that this callback can undeclare or drop its own listener
+    or the publisher or querier it observes. Doing so can deadlock.
+
     Parameters:
       - **status** - Pointer to a :c:type:`z_matching_status_t`.
       - **arg** - A user-defined pointer to additional data that can be used during the processing of the matching status.

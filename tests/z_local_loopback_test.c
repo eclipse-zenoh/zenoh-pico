@@ -28,6 +28,7 @@
 #include "zenoh-pico/net/primitives.h"
 #include "zenoh-pico/net/reply.h"
 #include "zenoh-pico/protocol/core.h"
+#include "zenoh-pico/session/interest.h"
 #include "zenoh-pico/session/keyexpr.h"
 #include "zenoh-pico/session/loopback.h"
 #include "zenoh-pico/session/query.h"
@@ -51,16 +52,7 @@ static atomic_uint g_query_reply_callback_count = 0;
 
 static _z_session_t g_session;
 static _z_session_rc_t g_session_rc = {0};
-static _z_transport_common_t g_fake_transport = {0};
-static bool g_transport_ready = false;
-static _z_link_t g_dummy_link = {0};
-
-static _z_transport_common_t *loopback_override(_z_session_t *zn) {
-    if (g_transport_ready && zn == &g_session) {
-        return &g_fake_transport;
-    }
-    return NULL;
-}
+static _z_session_weak_t g_session_weak;
 
 static z_result_t z_send_override(_z_session_t *zn, const _z_network_message_t *n_msg, z_reliability_t reliability,
                                   z_congestion_control_t cong_ctrl, void *peer, bool *handled) {
@@ -101,7 +93,7 @@ static void local_query_callback(_z_query_rc_t *query_rc, void *arg) {
     _z_n_msg_make_reply_ok_put(&msg, &g_session._local_zid, _Z_RC_IN_VAL(query_rc)->_request_id, &wireexpr,
                                Z_RELIABILITY_DEFAULT, Z_CONSOLIDATION_MODE_DEFAULT, qos, &timestamp, &source_info,
                                &payload, &encoding, NULL);
-    assert(_z_handle_network_message(&g_fake_transport, &msg, NULL) == _Z_RES_OK);
+    assert(_z_handle_network_message(&g_session_weak, &msg, NULL) == _Z_RES_OK);
 }
 
 static void query_reply_callback(_z_reply_t *reply, void *arg) {
@@ -121,7 +113,6 @@ static void add_fake_peer(void) {
         _z_transport_peer_unicast_slist_push_empty(g_session._tp._transport._unicast._peers);
     _z_transport_peer_unicast_t *peer = _z_transport_peer_unicast_slist_value(g_session._tp._transport._unicast._peers);
     *peer = (_z_transport_peer_unicast_t){0};
-    g_session._tp._transport._unicast._common._link = &g_dummy_link;
 }
 
 static void setup_session(void) {
@@ -135,27 +126,17 @@ static void setup_session(void) {
         g_session_rc._val = &g_session;
     }
 
-    g_dummy_link = (_z_link_t){0};
-    g_fake_transport = (_z_transport_common_t){0};
-    g_fake_transport._session = _z_session_rc_clone_as_weak(&g_session_rc);
-    g_fake_transport._link = &g_dummy_link;
-    g_transport_ready = true;
-    _z_session_set_transport_common_override(loopback_override);
+    g_session_weak = _z_session_rc_clone_as_weak(&g_session_rc);
     _z_transport_set_send_n_msg_override(z_send_override);
 
     g_session._tp._type = _Z_TRANSPORT_UNICAST_TYPE;
+    _z_transport_publish(&g_session._tp, g_session._mode);
 }
 
 static void cleanup_session(void) {
-    if (g_transport_ready) {
-        g_transport_ready = false;
-    }
+    _z_session_weak_drop(&g_session_weak);
     _z_transport_peer_unicast_slist_free(&g_session._tp._transport._unicast._peers);
-    g_session._tp._transport._unicast._peers = NULL;
-    g_session._tp._transport._unicast._common._link = NULL;
-    g_session._tp._type = _Z_TRANSPORT_NONE;
     _z_session_clear(&g_session);
-    _z_session_set_transport_common_override(NULL);
     _z_transport_set_send_n_msg_override(NULL);
 }
 
@@ -526,7 +507,7 @@ static void test_query_local_and_remote(void) {
     _z_n_msg_make_reply_ok_put(&reply_msg, &remote_zid, request_id, &wireexpr, Z_RELIABILITY_RELIABLE,
                                Z_CONSOLIDATION_MODE_DEFAULT, qos, &timestamp, &source_info, &remote_payload, &encoding,
                                NULL);
-    res = _z_handle_network_message(&g_fake_transport, &reply_msg, NULL);
+    res = _z_handle_network_message(&g_session_weak, &reply_msg, NULL);
     assert(res == _Z_RES_OK);
 
     // Remote reply buffered (LATEST mode), not delivered yet,
@@ -538,7 +519,7 @@ static void test_query_local_and_remote(void) {
     // Receiving RESPONSE_FINAL from remote queryable
     _z_network_message_t final_msg;
     _z_n_msg_make_response_final(&final_msg, request_id);
-    res = _z_handle_network_message(&g_fake_transport, &final_msg, NULL);
+    res = _z_handle_network_message(&g_session_weak, &final_msg, NULL);
     assert(res == _Z_RES_OK);
 
     // Remote reply delivered, query finalized
@@ -612,12 +593,12 @@ static void test_query_local_and_remote_via_api(void) {
     _z_n_msg_make_reply_ok_put(&reply_msg, &remote_zid, request_id, &wireexpr, Z_RELIABILITY_RELIABLE,
                                Z_CONSOLIDATION_MODE_DEFAULT, _z_n_qos_make(false, false, Z_PRIORITY_DEFAULT),
                                &timestamp, &source_info, &remote_payload, &encoding, NULL);
-    res = _z_handle_network_message(&g_fake_transport, &reply_msg, NULL);
+    res = _z_handle_network_message(&g_session_weak, &reply_msg, NULL);
     assert(res == _Z_RES_OK);
 
     _z_network_message_t final_msg;
     _z_n_msg_make_response_final(&final_msg, request_id);
-    res = _z_handle_network_message(&g_fake_transport, &final_msg, NULL);
+    res = _z_handle_network_message(&g_session_weak, &final_msg, NULL);
     assert(res == _Z_RES_OK);
 
     assert(atomic_load_explicit(&g_query_reply_callback_count, memory_order_relaxed) == 1);
@@ -724,7 +705,7 @@ static void test_query_remote_only_destination(void) {
     assert(pq != NULL);
     _z_network_message_t final_msg;
     _z_n_msg_make_response_final(&final_msg, pq->_id);
-    res = _z_handle_network_message(&g_fake_transport, &final_msg, NULL);
+    res = _z_handle_network_message(&g_session_weak, &final_msg, NULL);
     assert(res == _Z_RES_OK);
     assert(g_session._pending_queries == NULL);
 
@@ -758,7 +739,7 @@ static void test_queryable_remote_only_origin(void) {
     assert(pq != NULL);
     _z_network_message_t final_msg2;
     _z_n_msg_make_response_final(&final_msg2, pq->_id);
-    res = _z_handle_network_message(&g_fake_transport, &final_msg2, NULL);
+    res = _z_handle_network_message(&g_session_weak, &final_msg2, NULL);
     assert(res == _Z_RES_OK);
 
     _z_unregister_session_queryable(&g_session, &queryable_rc);
@@ -767,7 +748,94 @@ static void test_queryable_remote_only_origin(void) {
     cleanup_session();
 }
 
+#if Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_INTEREST == 1 && Z_FEATURE_MATCHING == 1
+typedef struct {
+    z_owned_publisher_t pub;
+    bool undeclared;
+} unmatch_context_t;
+
+static void undeclare_on_unmatch(const z_matching_status_t *status, void *arg) {
+    if (!status->matching) {
+        unmatch_context_t *ctx = arg;
+        assert(z_undeclare_publisher(z_move(ctx->pub)) == Z_OK);
+        ctx->undeclared = true;
+    }
+}
+
+static void test_publisher_matching_on_peer_disconnect(void) {
+    setup_session();
+    g_session._mode = Z_WHATAMI_PEER;
+    _z_transport_publish(&g_session._tp, g_session._mode);
+    _z_transport_peer_common_t first = {0}, second = {0};
+    _z_wireexpr_t wire = {._suffix = _z_string_alias_str("test/match")};
+    _z_n_msg_declare_t declare = {._decl = _z_make_decl_subscriber(&wire, 1)};
+    assert(_z_interest_process_declares(&g_session, &declare, &first) == Z_OK);
+    assert(_z_interest_process_declares(&g_session, &declare, &second) == Z_OK);
+    _z_interest_peer_disconnected(&g_session, &first);
+    // The first peer's late undeclare must preserve the second peer's match for the same subscriber ID
+    _z_declaration_t undeclare = _z_make_undecl_subscriber(1, NULL);
+    assert(_z_interest_process_undeclares(&g_session, &undeclare, &first) == Z_OK);
+
+    z_view_keyexpr_t key;
+    assert(z_view_keyexpr_from_str(&key, "test/match") == Z_OK);
+    z_owned_publisher_t pub;
+    assert(z_declare_publisher(&g_session_rc, &pub, z_loan(key), NULL) == Z_OK);
+    z_matching_status_t status;
+    assert(z_publisher_get_matching_status(z_loan(pub), &status) == Z_OK && status.matching);
+
+    unmatch_context_t ctx = {0};
+    z_owned_publisher_t observer;
+    assert(z_declare_publisher(&g_session_rc, &ctx.pub, z_loan(key), NULL) == Z_OK);
+    assert(z_declare_publisher(&g_session_rc, &observer, z_loan(key), NULL) == Z_OK);
+    z_owned_closure_matching_status_t cb;
+    assert(z_closure_matching_status(&cb, undeclare_on_unmatch, NULL, &ctx) == Z_OK);
+    assert(z_publisher_declare_background_matching_listener(z_loan(observer), z_move(cb)) == Z_OK);
+
+    // On the last disconnect, pub must lose its match even if the observer's callback undeclares another publisher
+    _z_interest_peer_disconnected(&g_session, &second);
+    assert(ctx.undeclared);
+    assert(z_publisher_get_matching_status(z_loan(pub), &status) == Z_OK && !status.matching);
+    z_drop(z_move(observer));
+    z_drop(z_move(pub));
+    cleanup_session();
+}
+
+static void test_transport_disconnect_preserves_local_match(void) {
+    setup_session();
+    g_session._mode = Z_WHATAMI_PEER;
+    _z_transport_publish(&g_session._tp, g_session._mode);
+    _z_transport_peer_common_t peer = {0};
+    _z_wireexpr_t wire = {._suffix = _z_string_alias_str("test/match")};
+    _z_n_msg_declare_t declare = {._decl = _z_make_decl_subscriber(&wire, 1)};
+    assert(_z_interest_process_declares(&g_session, &declare, &peer) == Z_OK);
+
+    z_view_keyexpr_t key;
+    z_owned_publisher_t pub;
+    assert(z_view_keyexpr_from_str(&key, "test/match") == Z_OK);
+    assert(z_declare_publisher(&g_session_rc, &pub, z_loan(key), NULL) == Z_OK);
+    z_matching_status_t status;
+    assert(z_publisher_get_matching_status(z_loan(pub), &status) == Z_OK && status.matching);
+    z_owned_closure_sample_t callback;
+    z_owned_subscriber_t local_sub;
+    assert(z_closure_sample(&callback, NULL, NULL, NULL) == Z_OK);
+    assert(z_declare_subscriber(&g_session_rc, &local_sub, z_loan(key), z_move(callback), NULL) == Z_OK);
+
+    // Losing the transport must preserve the match with the local subscriber
+    _z_interest_transport_disconnected(&g_session);
+    assert(_z_declare_data_slist_is_empty(g_session._remote_declares));
+    assert(z_publisher_get_matching_status(z_loan(pub), &status) == Z_OK && status.matching);
+    z_drop(z_move(local_sub));
+    assert(z_publisher_get_matching_status(z_loan(pub), &status) == Z_OK && !status.matching);
+    z_drop(z_move(pub));
+    cleanup_session();
+}
+#endif
+
 int main(void) {
+#if Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_INTEREST == 1 && Z_FEATURE_MATCHING == 1
+    test_publisher_matching_on_peer_disconnect();
+    test_transport_disconnect_preserves_local_match();
+#endif
     test_put_local_only_single();
     test_put_local_only_via_api();
     test_put_local_and_remote_via_api();

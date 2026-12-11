@@ -186,6 +186,7 @@ typedef struct _z_session_t {
     // Session interests
 #if Z_FEATURE_INTEREST == 1
     _z_session_interest_rc_slist_t *_local_interests;
+    struct _z_interest_cursor_t *_disconnect_cursors;
     _z_declare_data_slist_t *_remote_declares;
     struct _z_write_filter_registration_t *_write_filters;
 #endif
@@ -257,7 +258,7 @@ bool _z_session_is_closed(const _z_session_t *session);
 /**
  * Return true if session is connected to at least one router peer.
  */
-bool _z_session_has_router_peer(const _z_session_t *session);
+bool _z_session_has_router_peer(_z_session_t *session);
 
 /**
  * Upgrade a weak session reference to a strong one if the session is open, otherwise return null.

@@ -268,72 +268,22 @@ static z_result_t _z_transport_tx_send_t_msg_inner(_z_transport_common_t *ztc, c
 
 z_result_t _z_transport_tx_send_t_msg(_z_transport_common_t *ztc, const _z_transport_message_t *t_msg,
                                       _z_transport_peer_unicast_slist_t *peers) {
-    z_result_t ret = _Z_RES_OK;
     _Z_DEBUG("Send session message");
-    // If sending to a peer list, make sure the peer mutex is locked
-    _z_transport_tx_mutex_lock(ztc, true);
-
-    ret = _z_transport_tx_send_t_msg_inner(ztc, t_msg, peers);
-
+    // The caller holds the peer-list mutex when sending to peers
+    _Z_RETURN_IF_ERR(_z_transport_tx_mutex_lock(ztc, true));
+    _z_tx_kind_t kind = _z_transport_tx_kind(ztc);
+    z_result_t ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;
+    if (kind != _Z_TX_NONE && kind != _Z_TX_RAWETH && (peers == NULL || kind == _Z_TX_UNICAST_PEER)) {
+        ret = _z_transport_tx_send_t_msg_inner(ztc, t_msg, peers);
+    } else {
+        _Z_INFO("Dropping zenoh message because transport is not ready");
+    }
     _z_transport_tx_mutex_unlock(ztc);
     return ret;
 }
 
 z_result_t _z_transport_tx_send_t_msg_wrapper(_z_transport_common_t *ztc, const _z_transport_message_t *t_msg) {
     return _z_transport_tx_send_t_msg(ztc, t_msg, NULL);
-}
-
-static z_result_t _z_transport_tx_send_n_msg(_z_transport_common_t *ztc, const _z_network_message_t *n_msg,
-                                             z_reliability_t reliability, z_congestion_control_t cong_ctrl,
-                                             _z_transport_peer_unicast_slist_t *peers) {
-    z_result_t ret = _Z_RES_OK;
-    _Z_DEBUG("Send network message");
-
-    // Acquire the lock and drop the message if needed
-    if (!_z_transport_batch_hold_tx_mutex()) {
-        ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);
-    }
-    if (ret != _Z_RES_OK) {
-        _Z_INFO("Dropping zenoh message because of congestion control");
-        return ret;
-    }
-    // Process message
-    ret = _z_transport_tx_send_n_msg_inner(ztc, n_msg, reliability, peers);
-    if (!_z_transport_batch_hold_tx_mutex()) {
-        _z_transport_tx_mutex_unlock(ztc);
-    }
-    return ret;
-}
-
-static z_result_t _z_transport_tx_send_n_batch(_z_transport_common_t *ztc, z_congestion_control_t cong_ctrl,
-                                               _z_transport_peer_unicast_slist_t *peers) {
-#if Z_FEATURE_BATCHING == 1
-    z_result_t ret = _Z_RES_OK;
-    // Check batch size
-    if (ztc->_batch_count > 0) {
-        // Acquire the lock and drop the message if needed
-        if (!_z_transport_batch_hold_tx_mutex()) {
-            ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);
-        }
-        if (ret != _Z_RES_OK) {
-            _Z_INFO("Dropping zenoh batch because of congestion control");
-            return ret;
-        }
-        // Send batch
-        _Z_DEBUG("Send network batch");
-        ret = _z_transport_tx_flush_buffer(ztc, peers);
-        if (!_z_transport_batch_hold_tx_mutex()) {
-            _z_transport_tx_mutex_unlock(ztc);
-        }
-        return ret;
-    }
-    return _Z_RES_OK;
-#else
-    _ZP_UNUSED(ztc);
-    _ZP_UNUSED(cong_ctrl);
-    _ZP_UNUSED(peers);
-    return _Z_RES_OK;
-#endif
 }
 
 /**
@@ -382,23 +332,15 @@ void __unsafe_z_finalize_wbuf(_z_wbuf_t *buf, uint8_t link_flow_capability) {
 }
 
 z_result_t _z_send_t_msg(_z_transport_t *zt, const _z_transport_message_t *t_msg) {
-    z_result_t ret = _Z_RES_OK;
-    switch (zt->_type) {
-        case _Z_TRANSPORT_UNICAST_TYPE:
-            ret = _z_transport_tx_send_t_msg(&zt->_transport._unicast._common, t_msg, NULL);
-            break;
-        case _Z_TRANSPORT_MULTICAST_TYPE:
-            ret = _z_transport_tx_send_t_msg(&zt->_transport._multicast._common, t_msg, NULL);
-            break;
-        case _Z_TRANSPORT_RAWETH_TYPE:
-            ret = _z_raweth_send_t_msg(&zt->_transport._raweth._common, t_msg);
-            break;
+    _z_transport_common_t *ztc = _z_transport_common_storage(zt);
+    switch (_z_transport_tx_kind(ztc)) {
+        case _Z_TX_NONE:
+            _Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);
+        case _Z_TX_RAWETH:
+            return _z_raweth_send_t_msg(ztc, t_msg);
         default:
-            _Z_ERROR_LOG(_Z_ERR_TRANSPORT_NOT_AVAILABLE);
-            ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;
-            break;
+            return _z_transport_tx_send_t_msg(ztc, t_msg, NULL);
     }
-    return ret;
 }
 
 z_result_t _z_link_send_t_msg(const _z_link_t *zl, const _z_transport_message_t *t_msg, _z_sys_net_socket_t *socket) {
@@ -483,6 +425,67 @@ z_result_t __unsafe_z_serialize_zenoh_fragment(_z_wbuf_t *dst, _z_wbuf_t *src, z
     return ret;
 }
 
+static z_result_t _z_transport_tx_lock_peers(_z_transport_common_t *ztc, _z_tx_kind_t *kind) {
+    // The relaxed load only rejects NONE or selects the locks. Recheck the kind with acquire
+    // under the peer mutex before reading the peer list and under TX before writing.
+    *kind = (_z_tx_kind_t)_z_atomic_size_load(&ztc->_tx_kind, _z_memory_order_relaxed);
+    if (*kind == _Z_TX_NONE) {
+        _Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);
+    }
+    if (*kind == _Z_TX_UNICAST_PEER) {
+        _Z_RETURN_IF_ERR(_z_transport_peer_mutex_lock(ztc));
+        if (_z_transport_tx_kind(ztc) != *kind) {
+            _z_transport_peer_mutex_unlock(ztc);
+            _Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);
+        }
+    }
+    return _Z_RES_OK;
+}
+
+// Recheck the transport under TX before writing. Release the peer lock on failure.
+static z_result_t _z_transport_tx_lock(_z_transport_common_t *ztc, bool block, _z_tx_kind_t kind) {
+    z_result_t ret = _z_transport_tx_mutex_lock(ztc, block);
+    if (ret == _Z_RES_OK) {
+        if (_z_transport_tx_kind(ztc) == kind) {
+            return _Z_RES_OK;
+        }
+        _z_transport_tx_mutex_unlock(ztc);
+        ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;
+        _Z_TRACE("Dropping zenoh message because transport changed");
+    } else {
+        _Z_INFO("Dropping zenoh message because of congestion control");
+    }
+    if (kind == _Z_TX_UNICAST_PEER) {
+        _z_transport_peer_mutex_unlock(ztc);
+    }
+    return ret;
+}
+
+static void _z_transport_tx_unlock(_z_transport_common_t *ztc, _z_tx_kind_t kind) {
+    _z_transport_tx_mutex_unlock(ztc);
+    if (kind == _Z_TX_UNICAST_PEER) {
+        _z_transport_peer_mutex_unlock(ztc);
+    }
+}
+
+// Send to a member of the current list while its nodes and sockets are locked
+static z_result_t __unsafe_z_send_n_msg_to_peer(_z_transport_unicast_t *ztu, const _z_network_message_t *z_msg,
+                                                z_reliability_t reliability, const void *target) {
+    for (_z_transport_peer_unicast_slist_t *it = ztu->_peers; it != NULL;
+         it = _z_transport_peer_unicast_slist_next(it)) {
+        const _z_transport_peer_unicast_t *peer = _z_transport_peer_unicast_slist_value(it);
+        if (peer == target) {
+            _z_transport_peer_unicast_slist_t *dst = _z_transport_peer_unicast_slist_push_empty(NULL);
+            _Z_RETURN_ERR_OOM_IF_TRUE(dst == NULL);
+            memcpy(_z_transport_peer_unicast_slist_value(dst), peer, sizeof(*peer));
+            z_result_t ret = _z_transport_tx_send_n_msg_inner(&ztu->_common, z_msg, reliability, dst);
+            z_free(dst);
+            return ret;
+        }
+    }
+    return _Z_ERR_TRANSPORT_NOT_AVAILABLE;
+}
+
 z_result_t _z_send_n_msg(_z_session_t *zn, const _z_network_message_t *z_msg, z_reliability_t reliability,
                          z_congestion_control_t cong_ctrl, void *peer) {
 #if defined(Z_TEST_HOOKS)
@@ -494,78 +497,65 @@ z_result_t _z_send_n_msg(_z_session_t *zn, const _z_network_message_t *z_msg, z_
         }
     }
 #endif
+    _z_transport_common_t *ztc = _z_transport_common_storage(&zn->_tp);
+    _z_tx_kind_t kind;
+    _Z_RETURN_IF_ERR(_z_transport_tx_lock_peers(ztc, &kind));
+    if (kind == _Z_TX_UNICAST_PEER && zn->_tp._transport._unicast._peers == NULL) {
+        _z_transport_peer_mutex_unlock(ztc);
+        return _Z_RES_OK;
+    }
+    _Z_RETURN_IF_ERR(_z_transport_tx_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK, kind));
+    if (peer != NULL && kind != _Z_TX_UNICAST_PEER) {
+        _z_transport_tx_unlock(ztc, kind);
+        return _Z_ERR_TRANSPORT_NOT_AVAILABLE;
+    }
+    _Z_DEBUG("Send network message");
     z_result_t ret = _Z_RES_OK;
-    // Call transport function
-    switch (zn->_tp._type) {
-        case _Z_TRANSPORT_UNICAST_TYPE: {
-            _z_transport_common_t *ztc = &zn->_tp._transport._unicast._common;
-            if (zn->_mode == Z_WHATAMI_CLIENT) {
-                ret = _z_transport_tx_send_n_msg(ztc, z_msg, reliability, cong_ctrl, NULL);
-            } else if (!_z_transport_peer_unicast_slist_is_empty(zn->_tp._transport._unicast._peers)) {
-                if (!_z_transport_batch_hold_peer_mutex()) {
-                    _z_transport_peer_mutex_lock(ztc);
-                }
-                if (peer == NULL) {
-                    ret = _z_transport_tx_send_n_msg(ztc, z_msg, reliability, cong_ctrl,
-                                                     zn->_tp._transport._unicast._peers);
-                } else {
-                    // Send to a single peer, convert to peer list
-                    _z_transport_peer_unicast_slist_t *dst_list = _z_transport_peer_unicast_slist_push_empty(NULL);
-                    if (dst_list != NULL) {
-                        memcpy(_z_transport_peer_unicast_slist_value(dst_list), (_z_transport_peer_unicast_t *)peer,
-                               sizeof(_z_transport_peer_unicast_t));
-                        // Send message
-                        ret = _z_transport_tx_send_n_msg(ztc, z_msg, reliability, cong_ctrl, dst_list);
-                        z_free(dst_list);
-                    }
-                }
-                if (!_z_transport_batch_hold_peer_mutex()) {
-                    _z_transport_peer_mutex_unlock(ztc);
-                }
-            }
-        } break;
-        case _Z_TRANSPORT_MULTICAST_TYPE:
-            ret =
-                _z_transport_tx_send_n_msg(&zn->_tp._transport._multicast._common, z_msg, reliability, cong_ctrl, NULL);
+    switch (kind) {
+        case _Z_TX_UNICAST_CLIENT:
+        case _Z_TX_MULTICAST:
+            ret = _z_transport_tx_send_n_msg_inner(ztc, z_msg, reliability, NULL);
             break;
-        case _Z_TRANSPORT_RAWETH_TYPE:
-            ret = _z_raweth_send_n_msg(zn, z_msg, reliability, cong_ctrl);
+        case _Z_TX_UNICAST_PEER:
+            if (peer != NULL) {
+                ret = __unsafe_z_send_n_msg_to_peer(&zn->_tp._transport._unicast, z_msg, reliability, peer);
+            } else {
+                ret = _z_transport_tx_send_n_msg_inner(ztc, z_msg, reliability, zn->_tp._transport._unicast._peers);
+            }
+            break;
+        case _Z_TX_RAWETH:
+            ret = __unsafe_z_raweth_send_n_msg(zn, z_msg, reliability);
             break;
         default:
-            _Z_ERROR_LOG(_Z_ERR_TRANSPORT_NOT_AVAILABLE);
             ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;
             break;
     }
+    _z_transport_tx_unlock(ztc, kind);
     return ret;
 }
 
-z_result_t _z_send_n_batch(_z_session_t *zn, z_congestion_control_t cong_ctrl) {
+#if Z_FEATURE_BATCHING == 1
+z_result_t _z_transport_tx_flush_batch(_z_session_t *session, bool stop_batching) {
+    _z_transport_common_t *ztc = _z_transport_common_storage(&session->_tp);
+    _z_tx_kind_t kind;
+    _Z_RETURN_IF_ERR(_z_transport_tx_lock_peers(ztc, &kind));
+    _Z_RETURN_IF_ERR(_z_transport_tx_lock(ztc, true, kind));
     z_result_t ret = _Z_RES_OK;
-    // Call transport function
-    switch (zn->_tp._type) {
-        case _Z_TRANSPORT_UNICAST_TYPE:
-            if (zn->_mode == Z_WHATAMI_CLIENT) {
-                ret = _z_transport_tx_send_n_batch(&zn->_tp._transport._unicast._common, cong_ctrl, NULL);
-            } else if (!_z_transport_peer_unicast_slist_is_empty(zn->_tp._transport._unicast._peers)) {
-                _z_transport_peer_mutex_lock(&zn->_tp._transport._unicast._common);
-                ret = _z_transport_tx_send_n_batch(&zn->_tp._transport._unicast._common, cong_ctrl,
-                                                   zn->_tp._transport._unicast._peers);
-                _z_transport_peer_mutex_unlock(&zn->_tp._transport._unicast._common);
-            }
-
-            break;
-        case _Z_TRANSPORT_MULTICAST_TYPE:
-            ret = _z_transport_tx_send_n_batch(&zn->_tp._transport._multicast._common, cong_ctrl, NULL);
-            break;
-        case _Z_TRANSPORT_RAWETH_TYPE:
-            _Z_INFO("Batching not yet supported on raweth transport");
-            _Z_ERROR_LOG(_Z_ERR_TRANSPORT_TX_FAILED);
-            ret = _Z_ERR_TRANSPORT_TX_FAILED;
-            break;
-        default:
-            _Z_ERROR_LOG(_Z_ERR_TRANSPORT_NOT_AVAILABLE);
-            ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;
-            break;
+    if (kind == _Z_TX_RAWETH) {
+        _Z_INFO("Batching not yet supported on raweth transport");
+        _Z_ERROR_LOG(_Z_ERR_TRANSPORT_TX_FAILED);
+        ret = _Z_ERR_TRANSPORT_TX_FAILED;
+    } else if (ztc->_batch_count > 0) {
+        _z_transport_peer_unicast_slist_t *peers =
+            kind == _Z_TX_UNICAST_PEER ? session->_tp._transport._unicast._peers : NULL;
+        if (kind != _Z_TX_UNICAST_PEER || peers != NULL) {
+            ret = _z_transport_tx_flush_buffer(ztc, peers);
+        }
     }
+    if (stop_batching) {
+        ztc->_batch_state = _Z_BATCHING_IDLE;
+    }
+    _z_transport_tx_unlock(ztc, kind);
     return ret;
 }
+#endif
