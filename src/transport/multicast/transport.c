@@ -84,7 +84,7 @@ z_result_t _z_multicast_transport_create(_z_transport_t *zt, _z_link_t *zl,
         // Transport link for multicast
         ztm->_common._link = zl;
 
-        zt->_type = type;
+        _z_transport_set_type(zt, type);
     }
     return ret;
 }

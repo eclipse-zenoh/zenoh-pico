@@ -43,6 +43,7 @@ typedef struct events_ctx_t {
 } events_ctx_t;
 
 typedef struct transport_events_ctx_t {
+    const z_loaned_session_t *listener_session;
     atomic_uint put;
     atomic_uint delete_;
     atomic_bool put_zid_set;
@@ -57,6 +58,7 @@ typedef struct transport_events_ctx_t {
 } transport_events_ctx_t;
 
 typedef struct link_events_ctx_t {
+    const z_loaned_session_t *listener_session;
     atomic_uint put;
     atomic_uint delete_;
     atomic_bool put_zid_set;
@@ -98,6 +100,7 @@ static void events_ctx_reset(events_ctx_t *ctx) {
 }
 
 static void transport_events_ctx_reset(transport_events_ctx_t *ctx) {
+    ctx->listener_session = NULL;
     atomic_store_explicit(&ctx->put, 0, memory_order_relaxed);
     atomic_store_explicit(&ctx->delete_, 0, memory_order_relaxed);
     atomic_store_explicit(&ctx->put_zid_set, false, memory_order_relaxed);
@@ -110,6 +113,7 @@ static void transport_events_ctx_reset(transport_events_ctx_t *ctx) {
 }
 
 static void link_events_ctx_reset(link_events_ctx_t *ctx) {
+    ctx->listener_session = NULL;
     atomic_store_explicit(&ctx->put, 0, memory_order_relaxed);
     atomic_store_explicit(&ctx->delete_, 0, memory_order_relaxed);
     atomic_store_explicit(&ctx->put_zid_set, false, memory_order_relaxed);
@@ -150,12 +154,15 @@ static void open_connector_session(z_owned_session_t *session, const char *conne
 
 static void close_session_with_tasks(z_owned_session_t *session) { z_session_drop(z_session_move(session)); }
 
+static void check_history_query(const z_loaned_session_t *session);
+
 static void on_transport_event(z_loaned_transport_event_t *event, void *arg) {
     transport_events_ctx_t *ctx = (transport_events_ctx_t *)arg;
     const z_loaned_transport_t *transport = z_transport_event_transport(event);
     z_id_t zid = z_transport_zid(transport);
     switch (z_transport_event_kind(event)) {
         case Z_SAMPLE_KIND_PUT:
+            check_history_query(ctx->listener_session);
             if (!atomic_load_explicit(&ctx->put_zid_set, memory_order_relaxed)) {
                 ctx->put_zid = zid;
                 atomic_store_explicit(&ctx->put_zid_set, true, memory_order_release);
@@ -187,6 +194,7 @@ static void on_link_event(z_loaned_link_event_t *event, void *arg) {
     z_id_t zid = z_link_zid(link);
     switch (z_link_event_kind(event)) {
         case Z_SAMPLE_KIND_PUT:
+            check_history_query(ctx->listener_session);
             if (!atomic_load_explicit(&ctx->put_zid_set, memory_order_relaxed)) {
                 ctx->put_zid = zid;
                 atomic_store_explicit(&ctx->put_zid_set, true, memory_order_release);
@@ -287,6 +295,45 @@ static unsigned capture_single_transport(const z_loaned_session_t *session, z_ow
         z_transport_take(out, z_transport_move(&ctx.transport));
     }
     return ctx.count;
+}
+
+typedef struct {
+    _z_session_t *session;
+    atomic_uint stage;
+} history_query_t;
+
+enum { TRANSPORT_LOCKED = 1, HISTORY_QUERIED };
+
+static void *hold_transport_during_query(void *arg) {
+    history_query_t *query = (history_query_t *)arg;
+    assert_ok(_z_mutex_rec_lock(&query->session->_mutex_transport));
+    atomic_store_explicit(&query->stage, TRANSPORT_LOCKED, memory_order_release);
+    bool finished = wait_counter_at_least(&query->stage, HISTORY_QUERIED);
+    assert_ok(_z_mutex_rec_unlock(&query->session->_mutex_transport));
+    assert(finished);
+    return NULL;
+}
+
+static void check_history_query(const z_loaned_session_t *session) {
+    if (session != NULL) {
+        history_query_t query = {.session = _Z_RC_IN_VAL(session)};
+        z_owned_task_t task;
+        assert_ok(z_task_init(&task, NULL, hold_transport_during_query, &query));
+        assert(wait_counter_at_least(&query.stage, TRANSPORT_LOCKED));
+
+        // Both queries must finish while disconnect could be holding the transport mutex
+        z_owned_transport_t transport;
+        assert(capture_single_transport(session, &transport) == 1);
+        z_drop(z_move(transport));
+        link_info_capture_t links = {0};
+        z_owned_closure_link_t callback;
+        assert_ok(z_closure_link(&callback, capture_link_info, NULL, &links));
+        assert_ok(z_info_links(session, z_move(callback), NULL));
+        assert(links.count == 1);
+
+        atomic_store_explicit(&query.stage, HISTORY_QUERIED, memory_order_release);
+        assert_ok(z_task_join(z_task_move(&task)));
+    }
 }
 
 static void test_info_transports_and_links(void) {
@@ -403,6 +450,7 @@ static void run_transport_events_test(const char *locator, bool history, bool ba
     if (history) {
         open_connector_session(&s2, locator);
         z_sleep_s(1);
+        ctx.listener_session = z_session_loan(&s1);
     }
 
     z_owned_closure_transport_event_t callback;
@@ -461,6 +509,7 @@ static void run_link_events_test(const char *locator, bool history, bool backgro
     if (history) {
         open_connector_session(&s2, locator);
         z_sleep_s(1);
+        ctx.listener_session = z_session_loan(&s1);
     }
 
     z_owned_closure_link_event_t callback;

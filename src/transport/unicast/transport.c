@@ -60,7 +60,7 @@ z_result_t _z_unicast_transport_create(_z_transport_t *zt, _z_link_t *zl,
 
     ztu->_peers = _z_transport_peer_unicast_slist_new();
     ztu->_pending_peers = _z_pending_peers_null();
-    zt->_type = _Z_TRANSPORT_UNICAST_TYPE;
+    _z_transport_set_type(zt, _Z_TRANSPORT_UNICAST_TYPE);
     return _Z_RES_OK;
 }
 

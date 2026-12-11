@@ -1073,11 +1073,8 @@ z_result_t z_info_transports(const z_loaned_session_t *zs, z_moved_closure_trans
     z_result_t ret = _Z_RES_OK;
     _z_session_t *session = _Z_RC_IN_VAL(zs);
     _z_transport_t *transport = &session->_tp;
-    _z_session_transport_mutex_lock(session);
-    _z_transport_common_t *transport_common = _z_transport_get_common(transport);
-    if (transport_common != NULL) {
-        _z_transport_peer_mutex_lock(transport_common);
-    }
+    _z_transport_common_t *transport_common = _z_transport_common_storage(transport);
+    _Z_CLEAN_RETURN_IF_ERR(_z_transport_peer_mutex_lock(transport_common), z_closure_transport_drop(callback));
 
     switch (transport->_type) {
         case _Z_TRANSPORT_UNICAST_TYPE: {
@@ -1105,10 +1102,7 @@ z_result_t z_info_transports(const z_loaned_session_t *zs, z_moved_closure_trans
             break;
     }
 
-    if (transport_common != NULL) {
-        _z_transport_peer_mutex_unlock(transport_common);
-    }
-    _z_session_transport_mutex_unlock(session);
+    _z_transport_peer_mutex_unlock(transport_common);
 
     z_closure_transport_drop(callback);
     return ret;
@@ -1140,10 +1134,10 @@ z_result_t z_info_links(const z_loaned_session_t *zs, z_moved_closure_link_t *ca
         goto out;
     }
 
-    _z_session_transport_mutex_lock(session);
-    _z_transport_common_t *transport_common = _z_transport_get_common(transport);
-    if (transport_common != NULL) {
-        _z_transport_peer_mutex_lock(transport_common);
+    _z_transport_common_t *transport_common = _z_transport_common_storage(transport);
+    ret = _z_transport_peer_mutex_lock(transport_common);
+    if (ret != _Z_RES_OK) {
+        goto out;
     }
 
     switch (transport->_type) {
@@ -1192,10 +1186,7 @@ z_result_t z_info_links(const z_loaned_session_t *zs, z_moved_closure_link_t *ca
             break;
     }
 
-    if (transport_common != NULL) {
-        _z_transport_peer_mutex_unlock(transport_common);
-    }
-    _z_session_transport_mutex_unlock(session);
+    _z_transport_peer_mutex_unlock(transport_common);
 
 out:
     z_transport_drop(opt.transport);
