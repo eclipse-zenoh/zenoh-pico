@@ -181,6 +181,12 @@ bool _z_transport_peer_unicast_eq(const _z_transport_peer_unicast_t *left, const
     return _z_transport_peer_common_eq(&left->common, &right->common);
 }
 
+#if defined(Z_TEST_HOOKS)
+static _z_unicast_peer_alloc_fail_fn _z_unicast_peer_alloc_fail = NULL;
+
+void _z_unicast_set_peer_alloc_fail_hook(_z_unicast_peer_alloc_fail_fn fn) { _z_unicast_peer_alloc_fail = fn; }
+#endif
+
 z_result_t _z_transport_peer_unicast_add(_z_transport_unicast_t *ztu, _z_transport_unicast_establish_param_t *param,
                                          _z_sys_net_socket_t socket, bool owns_socket,
                                          _z_transport_peer_unicast_t **output_peer) {
@@ -197,7 +203,13 @@ z_result_t _z_transport_peer_unicast_add(_z_transport_unicast_t *ztu, _z_transpo
 
     _z_transport_peer_mutex_lock(&ztu->_common);
     // Create peer
+#if defined(Z_TEST_HOOKS)
+    const bool fail_alloc = _z_unicast_peer_alloc_fail != NULL && _z_unicast_peer_alloc_fail(ztu);
+    _z_transport_peer_unicast_slist_t *head =
+        fail_alloc ? ztu->_peers : _z_transport_peer_unicast_slist_push_empty(ztu->_peers);
+#else
     _z_transport_peer_unicast_slist_t *head = _z_transport_peer_unicast_slist_push_empty(ztu->_peers);
+#endif
     if (head == ztu->_peers) {
         _z_transport_peer_mutex_unlock(&ztu->_common);
         _Z_ERROR_RETURN(_Z_ERR_SYSTEM_OUT_OF_MEMORY);

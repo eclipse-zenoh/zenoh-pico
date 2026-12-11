@@ -12,6 +12,7 @@
 //   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
 //
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +31,7 @@
 #include "zenoh-pico/net/session.h"
 #include "zenoh-pico/session/interest.h"
 #include "zenoh-pico/session/utils.h"
+#include "zenoh-pico/transport/manager.h"
 #include "zenoh-pico/transport/transport.h"
 
 #define OPEN_TEST_UNUSED_LOCATOR_1 "tcp/127.0.0.1:18101"
@@ -37,6 +39,9 @@
 #define OPEN_TEST_UNUSED_LOCATOR_3 "tcp/127.0.0.1:18103"
 #define OPEN_TEST_UNUSED_LOCATOR_4 "tcp/127.0.0.1:18104"
 #define OPEN_TEST_ALT_LOCATOR "tcp/127.0.0.1:18105"
+#define OPEN_TEST_OOM_LOCATOR "tcp/127.0.0.1:18106"
+
+#define OPEN_TEST_TCP_PEER (Z_FEATURE_UNICAST_TRANSPORT == 1 && Z_FEATURE_UNICAST_PEER == 1 && Z_FEATURE_LINK_TCP == 1)
 
 #define OPEN_TEST_MT_LOCATOR_1 "tcp/127.0.0.1:18111"
 #define OPEN_TEST_MT_LOCATOR_2 "tcp/127.0.0.1:18112"
@@ -80,7 +85,7 @@ typedef struct {
 
 typedef struct {
     z_owned_session_t *session;
-    volatile bool done;
+    atomic_bool done;
 } open_test_async_spin_t;
 
 static z_result_t open_test_task_init(open_test_task_t *task, open_test_task_ret_t(OPEN_TEST_TASK_CALL *fun)(void *),
@@ -130,7 +135,8 @@ static void open_test_spin_once(z_owned_session_t *session) {
 #endif
 }
 
-#if Z_FEATURE_MULTI_THREAD == 0 && defined(Z_FEATURE_UNSTABLE_API)
+#if Z_FEATURE_MULTI_THREAD == 0 && \
+    (OPEN_TEST_TCP_PEER || (Z_FEATURE_UNICAST_PEER == 1 && defined(Z_FEATURE_UNSTABLE_API)))
 static open_test_task_ret_t OPEN_TEST_TASK_CALL open_test_async_spin_task(void *arg) {
     open_test_async_spin_t *ctx = (open_test_async_spin_t *)arg;
     while (!ctx->done) {
@@ -144,7 +150,7 @@ static open_test_task_ret_t OPEN_TEST_TASK_CALL open_test_async_spin_task(void *
 static void open_test_start_async_spin(open_test_task_t *task, open_test_async_spin_t *ctx,
                                        z_owned_session_t *session) {
     ctx->session = session;
-    ctx->done = false;
+    atomic_init(&ctx->done, false);
     ASSERT_OK(open_test_task_init(task, open_test_async_spin_task, ctx));
 }
 
@@ -346,6 +352,66 @@ static void test_open_peer_listen_succeeds(void) {
     ASSERT_OK(z_open(&s, z_move(c), NULL));
     z_drop(z_move(s));
 }
+
+#if OPEN_TEST_TCP_PEER
+static _z_transport_t oom_client;
+static _z_f_link_close original_client_close;
+static unsigned int client_closes;
+
+static void count_client_close(_z_link_t *link) {
+    ++client_closes;
+    original_client_close(link);
+}
+
+static bool fail_client_peer_alloc(_z_transport_unicast_t *ztu) {
+    if (ztu != &oom_client._transport._unicast) {
+        return false;
+    }
+    ASSERT_TRUE(ztu->_peers == NULL);
+    ASSERT_TRUE(oom_client._type == _Z_TRANSPORT_UNICAST_TYPE);
+    ASSERT_TRUE(_z_wbuf_capacity(&ztu->_common._wbuf) > 0);
+    ASSERT_TRUE(_z_zbuf_get_ref_count(&ztu->_common._zbuf) == 1);
+    ASSERT_TRUE(original_client_close == NULL);
+    original_client_close = ztu->_common._link->_close_f;
+    ztu->_common._link->_close_f = count_client_close;
+    return true;
+}
+
+static void test_client_open_oom_after_handshake(void) {
+    z_owned_config_t config;
+    ASSERT_OK(z_config_default(&config));
+    ASSERT_OK(zp_config_insert(z_loan_mut(config), Z_CONFIG_MODE_KEY, "peer"));
+    ASSERT_OK(zp_config_insert(z_loan_mut(config), Z_CONFIG_LISTEN_KEY, OPEN_TEST_OOM_LOCATOR));
+    _z_unicast_set_peer_alloc_fail_hook(fail_client_peer_alloc);
+    z_owned_session_t listener;
+    ASSERT_OK(z_open(&listener, z_move(config), NULL));
+#if Z_FEATURE_MULTI_THREAD == 0
+    open_test_task_t task;
+    open_test_async_spin_t spin;
+    open_test_start_async_spin(&task, &spin, &listener);
+#endif
+
+    // Inspect the failed transport before session teardown can clean it up
+    const _z_string_t locator = _z_string_alias_str(OPEN_TEST_OOM_LOCATOR);
+    const _z_id_t zid = {.id = {1}};
+    ASSERT_ERR(_z_new_transport(&oom_client, &zid, &locator, Z_WHATAMI_CLIENT, _Z_PEER_OP_OPEN, NULL, NULL),
+               _Z_ERR_SYSTEM_OUT_OF_MEMORY);
+    const _z_transport_common_t *common = &oom_client._transport._unicast._common;
+    ASSERT_TRUE(client_closes == 1);
+    ASSERT_TRUE(oom_client._type == _Z_TRANSPORT_NONE);
+    ASSERT_TRUE(common->_link == NULL);
+    ASSERT_TRUE(_z_wbuf_capacity(&common->_wbuf) == 0);
+    ASSERT_TRUE(_z_slice_simple_rc_is_null(&common->_zbuf._slice));
+    _z_transport_clear(&oom_client);
+    ASSERT_TRUE(client_closes == 1);
+
+#if Z_FEATURE_MULTI_THREAD == 0
+    open_test_stop_async_spin(&task, &spin);
+#endif
+    z_drop(z_move(listener));
+    _z_unicast_set_peer_alloc_fail_hook(NULL);
+}
+#endif
 
 static void test_open_peer_uses_next_connect_locator_for_primary_transport(void) {
     printf("Running test_open_peer_uses_next_connect_locator_for_primary_transport() ...\n");
@@ -656,6 +722,9 @@ int main(void) {
 #endif
     test_open_multiple_listen_locators_are_rejected();
     test_open_peer_listen_succeeds();
+#if OPEN_TEST_TCP_PEER
+    test_client_open_oom_after_handshake();
+#endif
     test_open_peer_uses_next_connect_locator_for_primary_transport();
 
 #if Z_FEATURE_UNICAST_PEER == 1 && defined(Z_FEATURE_UNSTABLE_API)
