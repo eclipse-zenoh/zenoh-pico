@@ -370,6 +370,18 @@ static inline z_result_t _z_transport_peer_mutex_lock(_z_transport_common_t *ztc
 static inline void _z_transport_peer_mutex_unlock(_z_transport_common_t *ztc) { _ZP_UNUSED(ztc); }
 #endif  // Z_FEATURE_MULTI_THREAD == 1
 
+// Connectivity readers inspect the type and the corresponding peer list under the same mutex
+static inline void _z_transport_set_type(_z_transport_t *zt, _z_transport_type_t type) {
+#if Z_FEATURE_CONNECTIVITY == 1 && Z_FEATURE_MULTI_THREAD == 1
+    _z_transport_common_t *tc = _z_transport_common_storage(zt);
+    _z_transport_peer_mutex_lock(tc);
+    zt->_type = type;
+    _z_transport_peer_mutex_unlock(tc);
+#else
+    zt->_type = type;
+#endif
+}
+
 #ifdef __cplusplus
 }
 #endif

@@ -670,7 +670,7 @@ bool _z_session_is_closed(const _z_session_t *session) {
 
 bool _z_session_has_router_peer(_z_session_t *session) {
     _z_transport_common_t *ztc = _z_transport_common_storage(&session->_tp);
-    if (_z_transport_peer_mutex_lock(ztc) != _Z_RES_OK) {
+    if (_z_transport_tx_kind(ztc) == _Z_TX_NONE || _z_transport_peer_mutex_lock(ztc) != _Z_RES_OK) {
         return false;
     }
     bool found = false;

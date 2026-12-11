@@ -28,7 +28,7 @@
 
 size_t _z_transport_get_peers_count(_z_transport_t *zt) {
     _z_transport_common_t *ztc = _z_transport_common_storage(zt);
-    if (_z_transport_peer_mutex_lock(ztc) != _Z_RES_OK) {
+    if (_z_transport_tx_kind(ztc) == _Z_TX_NONE || _z_transport_peer_mutex_lock(ztc) != _Z_RES_OK) {
         return 0;
     }
     size_t count = 0;
@@ -127,7 +127,7 @@ void _z_transport_clear(_z_transport_t *zt) {
             return;
     }
     _z_transport_get_common(zt)->_state = _Z_TRANSPORT_STATE_CLOSED;
-    zt->_type = _Z_TRANSPORT_NONE;
+    _z_transport_set_type(zt, _Z_TRANSPORT_NONE);
 }
 
 void _z_transport_destroy(_z_transport_t *zt) {

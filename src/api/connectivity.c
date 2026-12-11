@@ -300,6 +300,7 @@ static void _z_connectivity_dispatch_link_event(_z_session_t *session, _z_info_l
     _z_connectivity_link_listener_intmap_clear(&snapshot);
 }
 
+// Registration holds the peer mutex through history delivery and listener insertion
 static void _z_connectivity_replay_transport_history(_z_session_t *session,
                                                      _z_connectivity_transport_cb_state_t *callback_state) {
     if (callback_state == NULL || callback_state->_closure.call == NULL) {
@@ -308,10 +309,6 @@ static void _z_connectivity_replay_transport_history(_z_session_t *session,
     _z_closure_transport_event_t *callback = &callback_state->_closure;
 
     _z_transport_t *transport = &session->_tp;
-    _z_transport_common_t *transport_common = _z_transport_get_common(transport);
-    if (transport_common != NULL) {
-        _z_transport_peer_mutex_lock(transport_common);
-    }
 
     switch (transport->_type) {
         case _Z_TRANSPORT_UNICAST_TYPE: {
@@ -340,10 +337,6 @@ static void _z_connectivity_replay_transport_history(_z_session_t *session,
         default:
             break;
     }
-
-    if (transport_common != NULL) {
-        _z_transport_peer_mutex_unlock(transport_common);
-    }
 }
 
 static void _z_connectivity_replay_link_history(_z_session_t *session, _z_connectivity_link_cb_state_t *callback_state,
@@ -355,10 +348,7 @@ static void _z_connectivity_replay_link_history(_z_session_t *session, _z_connec
     _z_closure_link_event_t *callback = &callback_state->_closure;
 
     _z_transport_t *transport = &session->_tp;
-    _z_transport_common_t *transport_common = _z_transport_get_common(transport);
-    if (transport_common != NULL) {
-        _z_transport_peer_mutex_lock(transport_common);
-    }
+    _z_transport_common_t *transport_common = _z_transport_common_storage(transport);
 
     switch (transport->_type) {
         case _Z_TRANSPORT_UNICAST_TYPE: {
@@ -386,10 +376,6 @@ static void _z_connectivity_replay_link_history(_z_session_t *session, _z_connec
         }
         default:
             break;
-    }
-
-    if (transport_common != NULL) {
-        _z_transport_peer_mutex_unlock(transport_common);
     }
 }
 
@@ -517,13 +503,13 @@ z_result_t z_declare_transport_events_listener(const z_loaned_session_t *zs,
     size_t id = 0;
     bool listener_registered = false;
     if (opt.history) {
-        locked_transport_common = _z_transport_get_common(&session->_tp);
-        if (locked_transport_common != NULL) {
-            _z_transport_peer_mutex_lock(locked_transport_common);
+        _z_transport_common_t *tc = _z_transport_common_storage(&session->_tp);
+        ret = _z_transport_peer_mutex_lock(tc);
+        if (ret != _Z_RES_OK) {
+            goto exit;
         }
-    }
+        locked_transport_common = tc;
 
-    if (opt.history) {
         _z_void_rc_t callback_snapshot = _z_void_rc_clone(&callback_rc);
         if (_Z_RC_IS_NULL(&callback_snapshot)) {
             ret = _Z_ERR_SYSTEM_OUT_OF_MEMORY;
@@ -663,13 +649,13 @@ z_result_t z_declare_link_events_listener(const z_loaned_session_t *zs, z_owned_
     size_t id = 0;
     bool listener_registered = false;
     if (opt.history) {
-        locked_transport_common = _z_transport_get_common(&session->_tp);
-        if (locked_transport_common != NULL) {
-            _z_transport_peer_mutex_lock(locked_transport_common);
+        _z_transport_common_t *tc = _z_transport_common_storage(&session->_tp);
+        ret = _z_transport_peer_mutex_lock(tc);
+        if (ret != _Z_RES_OK) {
+            goto exit;
         }
-    }
+        locked_transport_common = tc;
 
-    if (opt.history) {
         _z_void_rc_t callback_snapshot = _z_void_rc_clone(&callback_rc);
         if (_Z_RC_IS_NULL(&callback_snapshot)) {
             ret = _Z_ERR_SYSTEM_OUT_OF_MEMORY;
