@@ -20,6 +20,7 @@
 #include "zenoh-pico/net/session.h"
 #include "zenoh-pico/protocol/core.h"
 #include "zenoh-pico/session/session.h"
+#include "zenoh-pico/transport/common/tx.h"
 #include "zenoh-pico/transport/transport.h"
 #include "zenoh-pico/transport/utils.h"
 
@@ -201,7 +202,7 @@ z_result_t _z_transport_peer_unicast_add(_z_transport_unicast_t *ztu, _z_transpo
     bool is_reliable = false;
 #endif
 
-    _z_transport_peer_mutex_lock(&ztu->_common);
+    _Z_RETURN_IF_ERR(_z_transport_peer_mutex_lock(&ztu->_common));
     // Create peer
 #if defined(Z_TEST_HOOKS)
     const bool fail_alloc = _z_unicast_peer_alloc_fail != NULL && _z_unicast_peer_alloc_fail(ztu);
@@ -214,6 +215,10 @@ z_result_t _z_transport_peer_unicast_add(_z_transport_unicast_t *ztu, _z_transpo
         _z_transport_peer_mutex_unlock(&ztu->_common);
         _Z_ERROR_RETURN(_Z_ERR_SYSTEM_OUT_OF_MEMORY);
     }
+#if Z_FEATURE_BATCHING == 1 && Z_FEATURE_UNICAST_PEER == 1
+    _Z_CLEAN_RETURN_IF_ERR(_z_unicast_flush_before_peer_add(ztu), z_free(head);
+                           _z_transport_peer_mutex_unlock(&ztu->_common));
+#endif
     ztu->_peers = head;
     // Fill peer data
     _z_transport_peer_unicast_t *peer = _z_transport_peer_unicast_slist_value(ztu->_peers);

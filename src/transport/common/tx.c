@@ -157,6 +157,27 @@ static z_result_t _z_transport_tx_flush_buffer(_z_transport_common_t *ztc, _z_tr
     return _Z_RES_OK;
 }
 
+static z_result_t _z_transport_tx_flush_pending(_z_transport_common_t *ztc, _z_transport_peer_unicast_slist_t *peers) {
+    return _z_transport_tx_batch_has_data(ztc) ? _z_transport_tx_flush_buffer(ztc, peers) : _Z_RES_OK;
+}
+
+#if Z_FEATURE_BATCHING == 1 && Z_FEATURE_UNICAST_PEER == 1
+// Flush broadcasts to the old peer list while the caller still holds its mutex
+z_result_t _z_unicast_flush_before_peer_add(_z_transport_unicast_t *ztu) {
+    _z_transport_common_t *ztc = &ztu->_common;
+    _Z_RETURN_IF_ERR(_z_transport_tx_mutex_lock(ztc, true));
+    z_result_t ret = _Z_RES_OK;
+    if (ztu->_peers == NULL) {
+        // All recipients of the pending batch have left
+        ztc->_batch_count = 0;
+    } else if (_z_transport_tx_kind(ztc) == _Z_TX_UNICAST_PEER) {
+        ret = _z_transport_tx_flush_pending(ztc, ztu->_peers);
+    }
+    _z_transport_tx_mutex_unlock(ztc);
+    return ret;
+}
+#endif
+
 static z_result_t _z_transport_tx_flush_or_incr_batch(_z_transport_common_t *ztc,
                                                       _z_transport_peer_unicast_slist_t *peers) {
 #if Z_FEATURE_BATCHING == 1
@@ -255,10 +276,7 @@ static z_result_t _z_transport_tx_send_n_msg_inner(_z_transport_common_t *ztc, c
 static z_result_t _z_transport_tx_send_t_msg_inner(_z_transport_common_t *ztc, const _z_transport_message_t *t_msg,
                                                    _z_transport_peer_unicast_slist_t *peers) {
     // Send batch if needed
-    bool batch_has_data = _z_transport_tx_batch_has_data(ztc);
-    if (batch_has_data) {
-        _Z_RETURN_IF_ERR(_z_transport_tx_flush_buffer(ztc, peers));
-    }
+    _Z_RETURN_IF_ERR(_z_transport_tx_flush_pending(ztc, peers));
     // Encode transport message
     __unsafe_z_prepare_wbuf(&ztc->_wbuf, ztc->_link->_cap._flow);
     _Z_RETURN_IF_ERR(_z_transport_message_encode(&ztc->_wbuf, t_msg));
@@ -478,7 +496,10 @@ static z_result_t __unsafe_z_send_n_msg_to_peer(_z_transport_unicast_t *ztu, con
             _z_transport_peer_unicast_slist_t *dst = _z_transport_peer_unicast_slist_push_empty(NULL);
             _Z_RETURN_ERR_OOM_IF_TRUE(dst == NULL);
             memcpy(_z_transport_peer_unicast_slist_value(dst), peer, sizeof(*peer));
-            z_result_t ret = _z_transport_tx_send_n_msg_inner(&ztu->_common, z_msg, reliability, dst);
+            // Only broadcasts may remain in the application's batch between sends
+            z_result_t ret = _z_transport_tx_flush_pending(&ztu->_common, ztu->_peers);
+            _Z_SET_IF_OK(ret, _z_transport_tx_send_n_msg_inner(&ztu->_common, z_msg, reliability, dst));
+            _Z_SET_IF_OK(ret, _z_transport_tx_flush_pending(&ztu->_common, dst));
             z_free(dst);
             return ret;
         }

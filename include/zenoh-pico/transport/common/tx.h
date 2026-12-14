@@ -40,6 +40,9 @@ z_result_t _z_send_n_msg(_z_session_t *zn, const _z_network_message_t *n_msg, z_
                          z_congestion_control_t cong_ctrl, void *peer);
 #if Z_FEATURE_BATCHING == 1
 z_result_t _z_transport_tx_flush_batch(_z_session_t *session, bool stop_batching);
+#if Z_FEATURE_UNICAST_PEER == 1
+z_result_t _z_unicast_flush_before_peer_add(_z_transport_unicast_t *ztu);
+#endif
 #endif
 
 #ifdef __cplusplus
