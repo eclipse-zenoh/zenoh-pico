@@ -283,6 +283,11 @@ typedef struct {
     uint8_t _seq_num_res;
 } _z_transport_multicast_establish_param_t;
 
+#if defined(Z_TEST_HOOKS)
+typedef bool (*_z_unicast_peer_alloc_fail_fn)(_z_transport_unicast_t *ztu);
+void _z_unicast_set_peer_alloc_fail_hook(_z_unicast_peer_alloc_fail_fn fn);
+#endif
+
 z_result_t _z_transport_peer_unicast_add(_z_transport_unicast_t *ztu, _z_transport_unicast_establish_param_t *param,
                                          _z_sys_net_socket_t socket, bool owns_socket,
                                          _z_transport_peer_unicast_t **output_peer);

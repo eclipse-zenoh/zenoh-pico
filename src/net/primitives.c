@@ -673,8 +673,6 @@ uint32_t _z_add_interest(_z_session_t *zn, const _z_declared_keyexpr_t *keyexpr,
 #endif
         _z_n_msg_clear(&n_msg);
     }
-    // Replay declares
-    _z_interest_replay_declare(zn, &intr);
     return intr._id;
 }
 
@@ -684,6 +682,7 @@ z_result_t _z_remove_interest(_z_session_t *zn, uint32_t interest_id) {
     if (sintr == NULL) {
         _Z_ERROR_RETURN(_Z_ERR_ENTITY_UNKNOWN);
     }
+    z_result_t ret = _Z_RES_OK;
     // Build the declare message to send on the wire (only needed in client mode or multicast transport)
     if (zn->_mode == Z_WHATAMI_CLIENT
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 1
@@ -694,15 +693,15 @@ z_result_t _z_remove_interest(_z_session_t *zn, uint32_t interest_id) {
         _z_network_message_t n_msg;
         _z_n_msg_make_interest(&n_msg, interest);
         if (_z_send_n_msg(zn, &n_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {
-            _Z_ERROR_RETURN(_Z_ERR_TRANSPORT_TX_FAILED);
+            _Z_ERROR_LOG(_Z_ERR_TRANSPORT_TX_FAILED);
+            ret = _Z_ERR_TRANSPORT_TX_FAILED;
         }
 #if Z_FEATURE_AUTO_RECONNECT == 1
         _z_prune_declaration(zn, &n_msg);
 #endif
         _z_n_msg_clear(&n_msg);
     }
-    // Only if message is successfully send, session interest can be removed
     _z_unregister_interest(zn, sintr);
-    return _Z_RES_OK;
+    return ret;
 }
 #endif

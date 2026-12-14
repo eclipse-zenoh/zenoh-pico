@@ -89,11 +89,12 @@ static z_result_t _z_new_transport_client(_z_transport_t *zt, const _z_string_t 
                 _z_link_free(&zl);
                 return ret;
             }
-            ret = _z_unicast_transport_create(zt, zl, &tp_param);
+            _Z_CLEAN_RETURN_IF_ERR(_z_unicast_transport_create(zt, zl, &tp_param), _z_link_free(&zl));
             // Fill peer list
-            if (ret == _Z_RES_OK) {
-                ret = _z_transport_peer_unicast_add(&zt->_transport._unicast, &tp_param, *_z_link_get_socket(zl), false,
-                                                    NULL);
+            ret = _z_transport_peer_unicast_add(&zt->_transport._unicast, &tp_param, *_z_link_get_socket(zl), false,
+                                                NULL);
+            if (ret != _Z_RES_OK) {
+                _z_transport_clear(zt);
             }
             break;
         }
@@ -149,8 +150,8 @@ static z_result_t _z_new_transport_peer(_z_transport_t *zt, const _z_string_t *l
                 _z_link_free(&zl);
                 return ret;
             }
-            ret = _z_unicast_transport_create(zt, zl, &tp_param);
-            _Z_SET_IF_OK(ret, _z_socket_set_blocking(_z_link_get_socket(zl), false));
+            _Z_CLEAN_RETURN_IF_ERR(_z_unicast_transport_create(zt, zl, &tp_param), _z_link_free(&zl));
+            ret = _z_socket_set_blocking(_z_link_get_socket(zl), false);
             if (ret == _Z_RES_OK) {
                 if (peer_op == _Z_PEER_OP_OPEN) {
                     ret = _z_transport_peer_unicast_add(&zt->_transport._unicast, &tp_param, *_z_link_get_socket(zl),
@@ -169,6 +170,9 @@ static z_result_t _z_new_transport_peer(_z_transport_t *zt, const _z_string_t *l
                     ret = _Z_ERR_TRANSPORT_OPEN_FAILED;
 #endif
                 }
+            }
+            if (ret != _Z_RES_OK) {
+                _z_transport_clear(zt);
             }
 #else
             _ZP_UNUSED(runtime);
@@ -224,31 +228,20 @@ z_result_t _z_new_peer(_z_transport_t *zt, const _z_id_t *session_id, const _z_s
             _z_transport_unicast_establish_param_t tp_param = {0};
             ret = _z_unicast_open_peer(&tp_param, zt->_transport._unicast._common._link, session_id, _Z_PEER_OP_OPEN,
                                        &socket);
-            if (ret != _Z_RES_OK) {
-#if Z_FEATURE_LINK_TLS == 1
-                _z_close_tls_socket(&socket);
-#endif
-                _z_socket_close(&socket);
-                return ret;
-            }
-            ret = _z_socket_set_blocking(&socket, false);
-            if (ret != _Z_RES_OK) {
-#if Z_FEATURE_LINK_TLS == 1
-                _z_close_tls_socket(&socket);
-#endif
-                _z_socket_close(&socket);
-                return ret;
-            }
+            _Z_SET_IF_OK(ret, _z_socket_set_blocking(&socket, false));
             _z_transport_peer_unicast_t *peer = NULL;
-            ret = _z_transport_peer_unicast_add(&zt->_transport._unicast, &tp_param, socket, true, &peer);
-            if ((ret == _Z_RES_OK) && (peer != NULL)) {
-                (void)_z_interest_push_declarations_to_peer(
-                    _z_transport_common_get_session(&zt->_transport._unicast._common), &peer->common);
+            _Z_SET_IF_OK(ret, _z_transport_peer_unicast_add(&zt->_transport._unicast, &tp_param, socket, true, &peer));
+            if (ret != _Z_RES_OK) {
+#if Z_FEATURE_LINK_TLS == 1
+                _z_close_tls_socket(&socket);
+#endif
+                _z_socket_close(&socket);
+                return ret;
             }
+            (void)_z_interest_push_declarations_to_peer(
+                _z_transport_common_get_session(&zt->_transport._unicast._common), &peer->common);
 #if Z_FEATURE_CONNECTIVITY == 1
-            if ((ret == _Z_RES_OK) && (peer != NULL)) {
-                _z_new_peer_dispatch_connected_event(&zt->_transport._unicast, peer);
-            }
+            _z_new_peer_dispatch_connected_event(&zt->_transport._unicast, peer);
 #endif
         } break;
 
