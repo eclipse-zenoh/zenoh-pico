@@ -304,6 +304,31 @@ jobs:
           sudo apt update && sudo apt install -y ninja-build
           Z_FEATURE_SCOUTING=0 CMAKE_GENERATOR=Ninja make
 
+  connectivity_no_scouting_build:
+    name: Compile z_info with connectivity but without scouting
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Build z_info with connectivity but without scouting
+        run: |
+          sudo apt update && sudo apt install -y ninja-build
+          cmake -S . -B build-connectivity-z-info -G Ninja \
+            -DCMAKE_C_STANDARD=11 \
+            -DBUILD_EXAMPLES=ON \
+            -DBUILD_TESTING=OFF \
+            -DBUILD_INTEGRATION=OFF \
+            -DBUILD_TOOLS=OFF \
+            -DZ_FEATURE_UNSTABLE_API=1 \
+            -DZ_FEATURE_CONNECTIVITY=1 \
+            -DZ_FEATURE_SCOUTING=0 \
+            -DZ_FEATURE_LINK_UDP_UNICAST=0 \
+            -DZ_FEATURE_LINK_UDP_MULTICAST=0
+          cmake --build build-connectivity-z-info --target z_info
+
   no_interest_build:
     name: Check compilation without interests
     runs-on: ubuntu-latest
@@ -937,6 +962,7 @@ jobs:
         tls_build,
         modular_build,
         unstable_build,
+        connectivity_no_scouting_build,
         no_interest_build,
         no_liveliness_build,
         st_build,
