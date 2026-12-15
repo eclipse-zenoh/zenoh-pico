@@ -196,9 +196,14 @@ z_result_t _z_write(_z_session_t *zn, const _z_declared_keyexpr_t *keyexpr, _z_b
     }
 
 #if Z_FEATURE_LOCAL_SUBSCRIBER == 1
-    if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {
-        ret = _z_session_deliver_push_locally(zn, &keyexpr->_inner, payload, encoding, kind, qos, timestamp, attachment,
-                                              reliability, source_info);
+    // Local subscribers get the sample whatever the remote send did: a failed send (router down, link broken) must
+    // not silence the session's own subscribers. The remote failure, if any, is still what the caller sees.
+    if (_z_locality_allows_local(allowed_destination)) {
+        z_result_t local_ret = _z_session_deliver_push_locally(zn, &keyexpr->_inner, payload, encoding, kind, qos,
+                                                               timestamp, attachment, reliability, source_info);
+        if (ret == _Z_RES_OK) {
+            ret = local_ret;
+        }
     }
 #endif
     return ret;

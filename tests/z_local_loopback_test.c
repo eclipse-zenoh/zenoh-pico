@@ -305,6 +305,74 @@ static void test_put_local_and_remote_via_api(void) {
     cleanup_session();
 }
 
+// A remote send that fails does not take the local delivery with it: the local subscriber gets the sample, and the
+// caller still sees the send's failure.
+static bool g_fail_send = false;
+static z_result_t z_send_failing_override(_z_session_t *zn, const _z_network_message_t *n_msg,
+                                          z_reliability_t reliability, z_congestion_control_t cong_ctrl, void *peer,
+                                          bool *handled) {
+    z_result_t r = z_send_override(zn, n_msg, reliability, cong_ctrl, peer, handled);
+    return g_fail_send ? _Z_ERR_TRANSPORT_TX_FAILED : r;
+}
+
+static void test_put_local_survives_a_failed_remote_send(void) {
+    setup_session();
+    add_fake_peer();
+    _z_transport_set_send_n_msg_override(z_send_failing_override);
+
+    _z_declared_keyexpr_t keyexpr = create_local_resource("zenoh-pico/tests/local/put/failed-send");
+    _z_subscription_rc_t subscription_rc =
+        register_local_subscription(&keyexpr, &g_local_put_delivery_count, Z_LOCALITY_ANY);
+    g_fail_send = true;  // only the put's send fails, not the declarations
+    atomic_store_explicit(&g_network_send_count, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_local_put_delivery_count, 0, memory_order_relaxed);
+
+    const char payload_data[] = "payload";
+    z_owned_bytes_t payload = {0};
+    assert(z_bytes_from_buf(&payload, (uint8_t *)payload_data, sizeof(payload_data) - 1, NULL, NULL) == Z_OK);
+    z_put_options_t opt;
+    z_put_options_default(&opt);
+    opt.allowed_destination = Z_LOCALITY_ANY;
+    z_result_t res = z_put(&g_session_rc, (const z_loaned_keyexpr_t *)&keyexpr, z_move(payload), &opt);
+    assert(res != Z_OK);
+    assert(atomic_load_explicit(&g_network_send_count, memory_order_relaxed) == 1);
+    assert(atomic_load_explicit(&g_local_put_delivery_count, memory_order_relaxed) == 1);
+
+    g_fail_send = false;
+    _z_unregister_subscription(&g_session, _Z_SUBSCRIBER_KIND_SUBSCRIBER, &subscription_rc);
+    cleanup_local_resource(&keyexpr);
+    cleanup_session();
+}
+
+// A local push needs no transport: while the session reconnects (its transport torn down) a local subscriber still
+// gets it.
+static void test_put_local_without_a_transport(void) {
+    setup_session();
+    _z_declared_keyexpr_t keyexpr = create_local_resource("zenoh-pico/tests/local/put/no-transport");
+    _z_subscription_rc_t subscription_rc =
+        register_local_subscription(&keyexpr, &g_local_put_delivery_count, Z_LOCALITY_SESSION_LOCAL);
+    atomic_store_explicit(&g_local_put_delivery_count, 0, memory_order_relaxed);
+    g_transport_ready = false;
+    g_session._tp._type = _Z_TRANSPORT_NONE;
+
+    const char payload_data[] = "payload";
+    _z_bytes_t payload;
+    assert(_z_bytes_from_buf(&payload, (const uint8_t *)payload_data, sizeof(payload_data) - 1) == _Z_RES_OK);
+    _z_n_qos_t qos = _z_n_qos_make(false, false, Z_PRIORITY_DEFAULT);
+    _z_encoding_t encoding = _z_encoding_null();
+    _z_timestamp_t ts = _z_timestamp_null();
+    _z_source_info_t source_info = _z_source_info_null();
+    z_result_t delivered =
+        _z_session_deliver_push_locally(&g_session, &keyexpr._inner, &payload, &encoding, Z_SAMPLE_KIND_PUT, qos, &ts,
+                                        NULL, Z_RELIABILITY_RELIABLE, &source_info);
+    assert(delivered == _Z_RES_OK);
+    assert(atomic_load_explicit(&g_local_put_delivery_count, memory_order_relaxed) == 1);
+    _z_bytes_drop(&payload);
+    _z_unregister_subscription(&g_session, _Z_SUBSCRIBER_KIND_SUBSCRIBER, &subscription_rc);
+    cleanup_local_resource(&keyexpr);
+    cleanup_session();
+}
+
 static void test_query_local_only_single(void) {
     setup_session();
 
@@ -857,6 +925,8 @@ int main(void) {
     test_put_local_only_single();
     test_put_local_only_via_api();
     test_put_local_and_remote_via_api();
+    test_put_local_survives_a_failed_remote_send();
+    test_put_local_without_a_transport();
     test_put_local_only_multiple();
     test_put_local_and_remote();
     test_query_local_only_single();
