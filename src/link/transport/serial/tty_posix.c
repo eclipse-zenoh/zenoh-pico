@@ -88,8 +88,10 @@ static z_result_t _z_posix_tty_open_impl(_z_sys_net_socket_t *sock, const char *
     tty.c_cflag &= (tcflag_t)~PARENB;
     tty.c_cflag &= (tcflag_t)~CSIZE;
     tty.c_cflag |= (tcflag_t)CS8;
-    tty.c_cc[VMIN] = 1;
-    tty.c_cc[VTIME] = 0;
+    // Return from read() after 100 ms without data: the read task shares the executor with the
+    // lease and keep-alive tasks, which a read blocked until the next byte would starve.
+    tty.c_cc[VMIN] = 0;
+    tty.c_cc[VTIME] = 1;
 
     if (cfsetispeed(&tty, speed) != 0 || cfsetospeed(&tty, speed) != 0) {
         close(fd);
