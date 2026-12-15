@@ -328,6 +328,10 @@ typedef struct {
     uint8_t _req_id_res;
     uint8_t _seq_num_res;
     uint8_t _version;
+#if Z_FEATURE_AUTH_USRPWD == 1
+    bool _has_usrpwd;
+    uint64_t _usrpwd_nonce;
+#endif
 #if Z_FEATURE_FRAGMENTATION == 1
     uint8_t _patch;
 #endif
@@ -369,6 +373,10 @@ typedef struct {
     _z_zint_t _lease;
     _z_zint_t _initial_sn;
     _z_slice_t _cookie;
+#if Z_FEATURE_AUTH_USRPWD == 1
+    bool _has_usrpwd;
+    _z_slice_t _usrpwd;
+#endif
 } _z_t_msg_open_t;
 void _z_t_msg_open_clear(_z_t_msg_open_t *msg);
 

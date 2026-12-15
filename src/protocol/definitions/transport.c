@@ -34,7 +34,12 @@ void _z_t_msg_join_clear(_z_t_msg_join_t *msg) {
 
 void _z_t_msg_init_clear(_z_t_msg_init_t *msg) { _z_slice_clear(&msg->_cookie); }
 
-void _z_t_msg_open_clear(_z_t_msg_open_t *msg) { _z_slice_clear(&msg->_cookie); }
+void _z_t_msg_open_clear(_z_t_msg_open_t *msg) {
+    _z_slice_clear(&msg->_cookie);
+#if Z_FEATURE_AUTH_USRPWD == 1
+    _z_slice_clear(&msg->_usrpwd);
+#endif
+}
 
 void _z_t_msg_close_clear(_z_t_msg_close_t *msg) { _ZP_UNUSED(msg); }
 
@@ -143,6 +148,10 @@ _z_transport_message_t _z_t_msg_make_init_syn(z_whatami_t whatami, _z_id_t zid) 
     msg._body._init._req_id_res = Z_REQ_RESOLUTION;
     msg._body._init._batch_size = Z_BATCH_UNICAST_SIZE;
     _z_slice_reset(&msg._body._init._cookie);
+#if Z_FEATURE_AUTH_USRPWD == 1
+    msg._body._init._has_usrpwd = false;
+    msg._body._init._usrpwd_nonce = 0;
+#endif
 #if Z_FEATURE_FRAGMENTATION == 1
     msg._body._init._patch = _Z_CURRENT_PATCH;
 #endif
@@ -174,6 +183,10 @@ _z_transport_message_t _z_t_msg_make_init_ack(z_whatami_t whatami, _z_id_t zid, 
     msg._body._init._req_id_res = Z_REQ_RESOLUTION;
     msg._body._init._batch_size = Z_BATCH_UNICAST_SIZE;
     msg._body._init._cookie = cookie;
+#if Z_FEATURE_AUTH_USRPWD == 1
+    msg._body._init._has_usrpwd = false;
+    msg._body._init._usrpwd_nonce = 0;
+#endif
 #if Z_FEATURE_FRAGMENTATION == 1
     msg._body._init._patch = _Z_CURRENT_PATCH;
 #endif
@@ -200,6 +213,10 @@ _z_transport_message_t _z_t_msg_make_open_syn(_z_zint_t lease, _z_zint_t initial
     msg._body._open._lease = lease;
     msg._body._open._initial_sn = initial_sn;
     msg._body._open._cookie = cookie;
+#if Z_FEATURE_AUTH_USRPWD == 1
+    msg._body._open._has_usrpwd = false;
+    _z_slice_reset(&msg._body._open._usrpwd);
+#endif
 
     if ((lease % 1000) == 0) {
         _Z_SET_FLAG(msg._header, _Z_FLAG_T_OPEN_T);
@@ -216,6 +233,10 @@ _z_transport_message_t _z_t_msg_make_open_ack(_z_zint_t lease, _z_zint_t initial
     msg._body._open._lease = lease;
     msg._body._open._initial_sn = initial_sn;
     _z_slice_reset(&msg._body._open._cookie);
+#if Z_FEATURE_AUTH_USRPWD == 1
+    msg._body._open._has_usrpwd = false;
+    _z_slice_reset(&msg._body._open._usrpwd);
+#endif
 
     if ((lease % 1000) == 0) {
         _Z_SET_FLAG(msg._header, _Z_FLAG_T_OPEN_T);
@@ -319,6 +340,10 @@ void _z_t_msg_copy_join(_z_t_msg_join_t *clone, _z_t_msg_join_t *msg) {
 }
 
 void _z_t_msg_copy_init(_z_t_msg_init_t *clone, _z_t_msg_init_t *msg) {
+#if Z_FEATURE_AUTH_USRPWD == 1
+    clone->_has_usrpwd = msg->_has_usrpwd;
+    clone->_usrpwd_nonce = msg->_usrpwd_nonce;
+#endif
     clone->_version = msg->_version;
     clone->_whatami = msg->_whatami;
     clone->_seq_num_res = msg->_seq_num_res;
@@ -334,6 +359,10 @@ void _z_t_msg_copy_init(_z_t_msg_init_t *clone, _z_t_msg_init_t *msg) {
 }
 
 void _z_t_msg_copy_open(_z_t_msg_open_t *clone, _z_t_msg_open_t *msg) {
+#if Z_FEATURE_AUTH_USRPWD == 1
+    clone->_has_usrpwd = msg->_has_usrpwd;
+    clone->_usrpwd = _z_slice_duplicate(&msg->_usrpwd);
+#endif
     clone->_lease = msg->_lease;
     clone->_initial_sn = msg->_initial_sn;
     if (!_z_slice_is_empty(&msg->_cookie)) {

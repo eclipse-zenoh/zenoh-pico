@@ -12,6 +12,7 @@
 //   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
 //
 
+#include "zenoh-pico/transport/unicast/usrpwd.h"
 #include "zenoh-pico/api/constants.h"
 #include "zenoh-pico/protocol/codec/message.h"
 #include "zenoh-pico/protocol/codec/network.h"
@@ -2175,6 +2176,53 @@ void assert_eq_transport(const _z_transport_message_t *left, const _z_transport_
             assert(false);
     }
 }
+#if Z_FEATURE_AUTH_USRPWD == 1 && Z_FEATURE_UNICAST_TRANSPORT == 1
+static void transport_usrpwd(void) {
+    // Verified independently with HMAC-SHA3-256 and the key 00 01 02 03 04 05 06 07.
+    const uint8_t expected[] = {
+        0x42, 0x26, 0x04, 'p',  'i',  'c',  'o',  0x20, 0x0c, 0x20, 0x9a, 0x5f, 0x6e, 0x0f,
+        0x7f, 0x65, 0x6c, 0x93, 0x8d, 0x3a, 0x58, 0xa6, 0xa3, 0x6f, 0x10, 0x24, 0x01, 0x9d,
+        0x44, 0xde, 0x3c, 0x2c, 0xd6, 0x7f, 0x0b, 0x5e, 0xd9, 0xa4, 0x37, 0xc7,
+    };
+    _z_slice_t response = _z_slice_null();
+    assert(_z_usrpwd_response(&response, UINT64_C(0x0706050403020100), "pico", "test-password") == _Z_RES_OK);
+    assert(response.len == sizeof(expected));
+    assert(memcmp(response.start, expected, sizeof(expected)) == 0);
+    _z_slice_clear(&response);
+
+    // Check that the auth extension can follow the fragmentation patch and carry a full-width nonce.
+    _z_transport_message_t challenge = _z_t_msg_make_init_ack(Z_WHATAMI_ROUTER, gen_zid(), _z_slice_null());
+    challenge._body._init._has_usrpwd = true;
+    challenge._body._init._usrpwd_nonce = UINT64_MAX;
+    _Z_SET_FLAG(challenge._header, _Z_FLAG_T_Z);
+    _z_wbuf_t wbf = gen_wbuf(256);
+    assert(_z_transport_message_encode(&wbf, &challenge) == _Z_RES_OK);
+    _z_zbuf_t zbf = _z_wbuf_to_zbuf(&wbf);
+    _z_transport_message_t msg = {0};
+    assert(_z_transport_message_decode(&msg, &zbf) == _Z_RES_OK);
+    assert(msg._body._init._has_usrpwd && msg._body._init._usrpwd_nonce == UINT64_MAX);
+#if Z_FEATURE_FRAGMENTATION == 1
+    assert(msg._body._init._patch == challenge._body._init._patch);
+#endif
+    _z_t_msg_clear(&msg);
+    _z_t_msg_clear(&challenge);
+    _z_zbuf_clear(&zbf);
+    _z_wbuf_clear(&wbf);
+
+    const uint8_t open_ack = _Z_MID_T_OPEN | _Z_FLAG_T_OPEN_A | _Z_FLAG_T_Z;
+    const uint8_t ack[] = {open_ack, 1, 0, 0x43, 2, 0x81, 0x02};
+    zbf = _z_slice_as_zbuf(_z_slice_alias_buf(ack, sizeof(ack)));
+    assert(_z_transport_message_decode(&msg, &zbf) == _Z_RES_OK);
+    assert(msg._body._open._has_usrpwd);
+    _z_t_msg_clear(&msg);
+
+    const uint8_t duplicate[] = {open_ack, 1, 0, 0x43, 2, 0x82, 0x02};
+    zbf = _z_slice_as_zbuf(_z_slice_alias_buf(duplicate, sizeof(duplicate)));
+    assert(_z_transport_message_decode(&msg, &zbf) == _Z_ERR_MESSAGE_DESERIALIZATION_FAILED);
+    _z_t_msg_clear(&msg);
+}
+#endif
+
 void transport_message(void) {
     printf("\n>> transport message\n");
     _z_wbuf_t wbf = gen_wbuf(UINT16_MAX);
@@ -2399,6 +2447,9 @@ static void network_message_decode_pairwise_matrix(bool check_contents, size_t i
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 1024);
 
+#if Z_FEATURE_AUTH_USRPWD == 1 && Z_FEATURE_UNICAST_TRANSPORT == 1
+    transport_usrpwd();
+#endif
     timestamp_rejects_oversized_id();
     timestamp_id_length_boundaries();
     timestamp_id_truncated_input();

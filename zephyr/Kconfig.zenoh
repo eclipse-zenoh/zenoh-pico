@@ -148,6 +148,10 @@ config ZENOH_PICO_LINK_SERIAL_USB
 	help
 	  Toggle Serial USB links
 
+config ZENOH_PICO_AUTH_USRPWD
+	bool "Enable client username/password authentication"
+	depends on ZENOH_PICO_UNICAST_TRANSPORT
+
 config ZENOH_PICO_LINK_TLS
 	bool "Toggle TLS links"
 	help
