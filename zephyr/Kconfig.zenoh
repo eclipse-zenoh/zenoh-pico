@@ -114,14 +114,14 @@ config ZENOH_PICO_BATCHING
 	  Toggle batching
 
 config ZENOH_PICO_BATCH_PEER_MUTEX
-	bool "Toggle peer mutex lock at a batch level"
+	bool "Batch peer mutex (deprecated)"
 	help
-	  Toggle peer mutex lock at a batch level
+	  This option is accepted for compatibility and has no effect.
 
 config ZENOH_PICO_BATCH_TX_MUTEX
-	bool "Toggle tx mutex lock at a batch level"
+	bool "Batch TX mutex (deprecated)"
 	help
-	  Toggle tx mutex lock at a batch level
+	  This option is accepted for compatibility and has no effect.
 
 config ZENOH_PICO_CONNECTIVITY
 	bool "Toggle connectivity status/events API (unstable)"

@@ -82,7 +82,6 @@ z_result_t _z_session_init(_z_session_t *zn, const _z_id_t *zid) {
 #endif
 #endif
     zn->_mode = Z_WHATAMI_CLIENT;
-    zn->_tp._type = _Z_TRANSPORT_NONE;
     // Initialize the counters to 1
     zn->_entity_id = 1;
     zn->_resource_id = 1;
@@ -152,6 +151,7 @@ z_result_t _z_session_init(_z_session_t *zn, const _z_id_t *zid) {
         ret = _z_fut_handle_is_null(_z_runtime_spawn(&zn->_runtime, &fut)) ? _Z_ERR_FAILED_TO_SPAWN_TASK : _Z_RES_OK;
     }
 #endif
+    _Z_SET_IF_OK(ret, _z_transport_init(&zn->_tp));
     if (ret != _Z_RES_OK) {
 #if Z_FEATURE_MULTI_THREAD == 1
 #if Z_FEATURE_ADMIN_SPACE == 1
@@ -236,13 +236,27 @@ z_result_t _z_session_close(_z_session_t *zn) {
     return _Z_RES_OK;
 }
 
+void _z_session_transport_disconnect(_z_session_t *zn) {
+    _z_transport_common_t *ztc = _z_transport_common_storage(&zn->_tp);
+    _z_atomic_size_store(&ztc->_tx_kind, _Z_TX_NONE, _z_memory_order_release);
+    // Drain in-flight writes before taking the session transport mutex
+    (void)_z_transport_tx_mutex_lock(ztc, true);
+#if Z_FEATURE_BATCHING == 1
+    ztc->_batch_state = _Z_BATCHING_IDLE;
+    ztc->_batch_count = 0;
+#endif
+    _z_transport_tx_mutex_unlock(ztc);
+
+    _z_session_transport_mutex_lock(zn);
+    _z_transport_clear(&zn->_tp);
+    _z_session_transport_mutex_unlock(zn);
+}
+
 void _z_session_clear(_z_session_t *zn) {
     _z_session_close(zn);
     _z_runtime_clear(&zn->_runtime);
     _z_config_clear(&zn->_config);
-    _z_session_transport_mutex_lock(zn);
-    _z_transport_clear(&zn->_tp);
-    _z_session_transport_mutex_unlock(zn);
+    _z_transport_destroy(&zn->_tp);
 
 #if Z_FEATURE_MULTI_THREAD == 1
 #if Z_FEATURE_ADMIN_SPACE == 1

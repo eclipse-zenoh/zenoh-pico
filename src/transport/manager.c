@@ -107,7 +107,7 @@ static z_result_t _z_new_transport_client(_z_transport_t *zt, const _z_string_t 
                 _z_link_free(&zl);
                 return ret;
             }
-            ret = _z_multicast_transport_create(zt, zl, &tp_param);
+            _Z_CLEAN_RETURN_IF_ERR(_z_multicast_transport_create(zt, zl, &tp_param), _z_link_free(&zl));
             break;
         }
         default:
@@ -189,7 +189,7 @@ static z_result_t _z_new_transport_peer(_z_transport_t *zt, const _z_string_t *l
                 _z_link_free(&zl);
                 return ret;
             }
-            ret = _z_multicast_transport_create(zt, zl, &tp_param);
+            _Z_CLEAN_RETURN_IF_ERR(_z_multicast_transport_create(zt, zl, &tp_param), _z_link_free(&zl));
             break;
         }
         default:

@@ -1073,11 +1073,8 @@ z_result_t z_info_transports(const z_loaned_session_t *zs, z_moved_closure_trans
     z_result_t ret = _Z_RES_OK;
     _z_session_t *session = _Z_RC_IN_VAL(zs);
     _z_transport_t *transport = &session->_tp;
-    _z_session_transport_mutex_lock(session);
-    _z_transport_common_t *transport_common = _z_transport_get_common(transport);
-    if (transport_common != NULL) {
-        _z_transport_peer_mutex_lock(transport_common);
-    }
+    _z_transport_common_t *transport_common = _z_transport_common_storage(transport);
+    _Z_CLEAN_RETURN_IF_ERR(_z_transport_peer_mutex_lock(transport_common), z_closure_transport_drop(callback));
 
     switch (transport->_type) {
         case _Z_TRANSPORT_UNICAST_TYPE: {
@@ -1105,10 +1102,7 @@ z_result_t z_info_transports(const z_loaned_session_t *zs, z_moved_closure_trans
             break;
     }
 
-    if (transport_common != NULL) {
-        _z_transport_peer_mutex_unlock(transport_common);
-    }
-    _z_session_transport_mutex_unlock(session);
+    _z_transport_peer_mutex_unlock(transport_common);
 
     z_closure_transport_drop(callback);
     return ret;
@@ -1140,10 +1134,10 @@ z_result_t z_info_links(const z_loaned_session_t *zs, z_moved_closure_link_t *ca
         goto out;
     }
 
-    _z_session_transport_mutex_lock(session);
-    _z_transport_common_t *transport_common = _z_transport_get_common(transport);
-    if (transport_common != NULL) {
-        _z_transport_peer_mutex_lock(transport_common);
+    _z_transport_common_t *transport_common = _z_transport_common_storage(transport);
+    ret = _z_transport_peer_mutex_lock(transport_common);
+    if (ret != _Z_RES_OK) {
+        goto out;
     }
 
     switch (transport->_type) {
@@ -1192,10 +1186,7 @@ z_result_t z_info_links(const z_loaned_session_t *zs, z_moved_closure_link_t *ca
             break;
     }
 
-    if (transport_common != NULL) {
-        _z_transport_peer_mutex_unlock(transport_common);
-    }
-    _z_session_transport_mutex_unlock(session);
+    _z_transport_peer_mutex_unlock(transport_common);
 
 out:
     z_transport_drop(opt.transport);
@@ -1551,7 +1542,7 @@ z_result_t _z_publisher_put_impl(const z_loaned_publisher_t *pub, z_moved_bytes_
         // Check if write filter is active before writing
         if (
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 0
-            session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE ||
+            _z_transport_is_multicast(&session->_tp) ||
 #endif
             !_z_write_filter_active(&pub->_filter)) {
             // Write value
@@ -1618,7 +1609,7 @@ z_result_t _z_publisher_delete_impl(const z_loaned_publisher_t *pub, const z_pub
     z_result_t ret = _Z_RES_OK;
     if (
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 0
-        session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE ||
+        _z_transport_is_multicast(&session->_tp) ||
 #endif
         !_z_write_filter_active(&pub->_filter)) {
         ret = _z_write(session, &pub->_key, NULL, NULL, Z_SAMPLE_KIND_DELETE, pub->_congestion_control, pub->_priority,
@@ -1921,7 +1912,7 @@ z_result_t z_querier_get_with_parameters_substr(const z_loaned_querier_t *querie
     _z_cancellation_token_rc_t *cancellation_token = NULL;
     bool should_proceed = ret == _Z_RES_OK && !_z_write_filter_active(&querier->_filter);
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 0
-    should_proceed = should_proceed || (session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE);
+    should_proceed = should_proceed || (session != NULL && _z_transport_is_multicast(&session->_tp));
 #endif
 #ifdef Z_FEATURE_UNSTABLE_API
     source_info = opt.source_info;
@@ -2326,7 +2317,7 @@ z_result_t z_keyexpr_from_substr(z_owned_keyexpr_t *key, const char *name, size_
 
 z_result_t z_declare_keyexpr(const z_loaned_session_t *zs, z_owned_keyexpr_t *key, const z_loaned_keyexpr_t *keyexpr) {
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 0
-    if (_Z_RC_IN_VAL(zs)->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE) {
+    if (_z_transport_is_multicast(&_Z_RC_IN_VAL(zs)->_tp)) {
         _Z_WARN(
             "Declaring a keyexpr without Z_FEATURE_MULTICAST_DECLARATIONS might generate unknown key expression errors "
             "during communications\n");
@@ -2476,27 +2467,21 @@ z_result_t zp_batch_start(const z_loaned_session_t *zs) {
     if (_Z_RC_IS_NULL(zs)) {
         _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);
     }
-    _z_session_t *session = _Z_RC_IN_VAL(zs);
-    return _z_transport_start_batching(&session->_tp);
+    return _z_transport_start_batching(_Z_RC_IN_VAL(zs));
 }
 
 z_result_t zp_batch_flush(const z_loaned_session_t *zs) {
-    _z_session_t *session = _Z_RC_IN_VAL(zs);
     if (_Z_RC_IS_NULL(zs)) {
         _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);
     }
-    // Send current batch without dropping
-    return _z_send_n_batch(session, Z_CONGESTION_CONTROL_BLOCK);
+    return _z_transport_tx_flush_batch(_Z_RC_IN_VAL(zs), false);
 }
 
 z_result_t zp_batch_stop(const z_loaned_session_t *zs) {
-    _z_session_t *session = _Z_RC_IN_VAL(zs);
     if (_Z_RC_IS_NULL(zs)) {
         _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);
     }
-    _Z_RETURN_IF_ERR(_z_transport_stop_batching(&session->_tp));
-    // Send remaining batch without dropping
-    return _z_send_n_batch(session, Z_CONGESTION_CONTROL_BLOCK);
+    return _z_transport_tx_flush_batch(_Z_RC_IN_VAL(zs), true);
 }
 #endif
 

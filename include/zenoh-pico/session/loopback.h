@@ -34,9 +34,9 @@ z_result_t _z_session_deliver_push_locally(_z_session_t *zn, const _z_keyexpr_t 
                                            const _z_timestamp_t *timestamp, _z_bytes_t *attachment,
                                            z_reliability_t reliability, const _z_source_info_t *source_info);
 
-z_result_t _z_session_deliver_query_locally(_z_session_t *zn, const _z_keyexpr_t *keyexpr, const _z_slice_t *parameters,
-                                            z_consolidation_mode_t consolidation, _z_bytes_t *payload,
-                                            _z_encoding_t *encoding, _z_bytes_t *attachment,
+z_result_t _z_session_deliver_query_locally(const _z_session_rc_t *zn, const _z_keyexpr_t *keyexpr,
+                                            const _z_slice_t *parameters, z_consolidation_mode_t consolidation,
+                                            _z_bytes_t *payload, _z_encoding_t *encoding, _z_bytes_t *attachment,
                                             const _z_source_info_t *source_info, _z_zint_t qid, uint64_t timeout_ms,
                                             _z_n_qos_t qos, bool implicit_anyke);
 
@@ -52,9 +52,6 @@ z_result_t _z_session_deliver_reply_err_locally(const _z_query_t *query, const _
 z_result_t _z_session_deliver_reply_final_locally(_z_session_t *zn, _z_zint_t rid);
 
 #if defined(Z_TEST_HOOKS)
-typedef _z_transport_common_t *(*_z_session_transport_override_fn)(_z_session_t *);
-void _z_session_set_transport_common_override(_z_session_transport_override_fn fn);
-
 typedef z_result_t (*_z_session_send_override_fn)(_z_session_t *zn, const _z_network_message_t *n_msg,
                                                   z_reliability_t reliability, z_congestion_control_t cong_ctrl,
                                                   void *peer, bool *handled);

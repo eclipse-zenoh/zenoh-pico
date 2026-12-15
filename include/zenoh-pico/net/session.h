@@ -258,7 +258,7 @@ bool _z_session_is_closed(const _z_session_t *session);
 /**
  * Return true if session is connected to at least one router peer.
  */
-bool _z_session_has_router_peer(const _z_session_t *session);
+bool _z_session_has_router_peer(_z_session_t *session);
 
 /**
  * Upgrade a weak session reference to a strong one if the session is open, otherwise return null.

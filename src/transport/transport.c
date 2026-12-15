@@ -17,6 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "zenoh-pico/config.h"
 #include "zenoh-pico/protocol/core.h"
@@ -26,22 +27,25 @@
 #include "zenoh-pico/utils/sleep.h"
 
 size_t _z_transport_get_peers_count(_z_transport_t *zt) {
-    size_t count = 0;
-    switch (zt->_type) {
-        case _Z_TRANSPORT_UNICAST_TYPE:
-            _z_transport_peer_mutex_lock(&zt->_transport._unicast._common);
-            count = _z_transport_peer_unicast_slist_len(zt->_transport._unicast._peers);
-            _z_transport_peer_mutex_unlock(&zt->_transport._unicast._common);
-            return count;
-        case _Z_TRANSPORT_MULTICAST_TYPE:
-        case _Z_TRANSPORT_RAWETH_TYPE:
-            _z_transport_peer_mutex_lock(&zt->_transport._multicast._common);
-            count = _z_transport_peer_multicast_slist_len(zt->_transport._multicast._peers);
-            _z_transport_peer_mutex_unlock(&zt->_transport._multicast._common);
-            return count;
-        default:
-            return 0;
+    _z_transport_common_t *ztc = _z_transport_common_storage(zt);
+    if (_z_transport_tx_kind(ztc) == _Z_TX_NONE || _z_transport_peer_mutex_lock(ztc) != _Z_RES_OK) {
+        return 0;
     }
+    size_t count = 0;
+    switch (_z_transport_tx_kind(ztc)) {
+        case _Z_TX_UNICAST_CLIENT:
+        case _Z_TX_UNICAST_PEER:
+            count = _z_transport_peer_unicast_slist_len(zt->_transport._unicast._peers);
+            break;
+        case _Z_TX_MULTICAST:
+        case _Z_TX_RAWETH:
+            count = _z_transport_peer_multicast_slist_len(zt->_transport._multicast._peers);
+            break;
+        default:
+            break;
+    }
+    _z_transport_peer_mutex_unlock(ztc);
+    return count;
 }
 
 _z_transport_common_t *_z_transport_get_common(_z_transport_t *zt) {
@@ -79,6 +83,37 @@ z_result_t _z_send_close(_z_transport_t *zt, uint8_t reason, bool link_only) {
 
 z_result_t _z_transport_close(_z_transport_t *zt, uint8_t reason) { return _z_send_close(zt, reason, false); }
 
+z_result_t _z_transport_init(_z_transport_t *zt) {
+    memset(zt, 0, sizeof(*zt));
+    zt->_type = _Z_TRANSPORT_NONE;
+    _z_transport_common_t *ztc = _z_transport_common_storage(zt);
+    _z_atomic_size_init(&ztc->_tx_kind, _Z_TX_NONE);
+#if Z_FEATURE_MULTI_THREAD == 1
+    _Z_RETURN_IF_ERR(_z_mutex_init(&ztc->_mutex_tx));
+    _Z_CLEAN_RETURN_IF_ERR(_z_mutex_rec_init(&ztc->_mutex_peer), _z_mutex_drop(&ztc->_mutex_tx));
+#endif
+    return _Z_RES_OK;
+}
+
+void _z_transport_publish(_z_transport_t *zt, z_whatami_t mode) {
+    _z_tx_kind_t kind;
+    switch (zt->_type) {
+        case _Z_TRANSPORT_UNICAST_TYPE:
+            kind = mode == Z_WHATAMI_CLIENT ? _Z_TX_UNICAST_CLIENT : _Z_TX_UNICAST_PEER;
+            break;
+        case _Z_TRANSPORT_MULTICAST_TYPE:
+            kind = _Z_TX_MULTICAST;
+            break;
+        case _Z_TRANSPORT_RAWETH_TYPE:
+            kind = _Z_TX_RAWETH;
+            break;
+        default:
+            kind = _Z_TX_NONE;
+            break;
+    }
+    _z_atomic_size_store(&_z_transport_common_storage(zt)->_tx_kind, kind, _z_memory_order_release);
+}
+
 void _z_transport_clear(_z_transport_t *zt) {
     switch (zt->_type) {
         case _Z_TRANSPORT_UNICAST_TYPE:
@@ -92,7 +127,16 @@ void _z_transport_clear(_z_transport_t *zt) {
             return;
     }
     _z_transport_get_common(zt)->_state = _Z_TRANSPORT_STATE_CLOSED;
-    zt->_type = _Z_TRANSPORT_NONE;
+    _z_transport_set_type(zt, _Z_TRANSPORT_NONE);
+}
+
+void _z_transport_destroy(_z_transport_t *zt) {
+    _z_transport_clear(zt);
+#if Z_FEATURE_MULTI_THREAD == 1
+    _z_transport_common_t *ztc = _z_transport_common_storage(zt);
+    _z_mutex_rec_drop(&ztc->_mutex_peer);
+    _z_mutex_drop(&ztc->_mutex_tx);
+#endif
 }
 
 void _z_transport_free(_z_transport_t **zt) {
@@ -101,46 +145,26 @@ void _z_transport_free(_z_transport_t **zt) {
         return;
     }
     // Clear and free transport
-    _z_transport_clear(ptr);
+    _z_transport_destroy(ptr);
     z_free(ptr);
     *zt = NULL;
 }
 
 #if Z_FEATURE_BATCHING == 1
-z_result_t _z_transport_start_batching(_z_transport_t *zt) {
-    _z_transport_common_t *ztc = _z_transport_get_common(zt);
-    if (ztc == NULL) {
-        _Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);
+z_result_t _z_transport_start_batching(_z_session_t *session) {
+    _z_transport_common_t *ztc = _z_transport_common_storage(&session->_tp);
+    _Z_RETURN_IF_ERR(_z_transport_tx_mutex_lock(ztc, true));
+    z_result_t ret = _z_session_is_closed(session) ? _Z_ERR_SESSION_CLOSED : _z_transport_tx_check_ready(ztc);
+    if (ret == _Z_RES_OK) {
+        if (ztc->_batch_state == _Z_BATCHING_ACTIVE) {
+            ret = _Z_ERR_GENERIC;
+        } else {
+            ztc->_batch_count = 0;
+            ztc->_batch_state = _Z_BATCHING_ACTIVE;
+        }
     }
-    if (ztc->_batch_state == _Z_BATCHING_ACTIVE) {
-        return _Z_ERR_GENERIC;
-    }
-    ztc->_batch_count = 0;
-    ztc->_batch_state = _Z_BATCHING_ACTIVE;
-
-#if Z_FEATURE_BATCH_TX_MUTEX == 1
-    _z_transport_tx_mutex_lock(ztc, true);
-#endif
-#if Z_FEATURE_BATCH_PEER_MUTEX == 1
-    _z_transport_peer_mutex_lock(ztc);
-#endif
-    return _Z_RES_OK;
-}
-
-z_result_t _z_transport_stop_batching(_z_transport_t *zt) {
-    _z_transport_common_t *ztc = _z_transport_get_common(zt);
-    if (ztc == NULL) {
-        _Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);
-    }
-
-#if Z_FEATURE_BATCH_TX_MUTEX == 1
     _z_transport_tx_mutex_unlock(ztc);
-#endif
-#if Z_FEATURE_BATCH_PEER_MUTEX == 1
-    _z_transport_peer_mutex_unlock(ztc);
-#endif
-    ztc->_batch_state = _Z_BATCHING_IDLE;
-    return _Z_RES_OK;
+    return ret;
 }
 #endif
 

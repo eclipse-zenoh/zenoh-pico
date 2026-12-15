@@ -17,7 +17,6 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
-#include <string.h>
 
 #include "zenoh-pico/link/link.h"
 #include "zenoh-pico/system/common/platform.h"
@@ -31,22 +30,7 @@
 #if Z_FEATURE_UNICAST_TRANSPORT == 1
 z_result_t _z_unicast_transport_create(_z_transport_t *zt, _z_link_t *zl,
                                        _z_transport_unicast_establish_param_t *param) {
-    zt->_type = _Z_TRANSPORT_NONE;
     _z_transport_unicast_t *ztu = &zt->_transport._unicast;
-    memset(ztu, 0, sizeof(_z_transport_unicast_t));
-
-// Initialize batching data
-#if Z_FEATURE_BATCHING == 1
-    ztu->_common._batch_state = _Z_BATCHING_IDLE;
-    ztu->_common._batch_count = 0;
-#endif
-
-#if Z_FEATURE_MULTI_THREAD == 1
-    // Initialize the mutexes
-    _Z_RETURN_IF_ERR(_z_mutex_init(&ztu->_common._mutex_tx));
-    _Z_CLEAN_RETURN_IF_ERR(_z_mutex_rec_init(&ztu->_common._mutex_peer), _z_mutex_drop(&ztu->_common._mutex_tx));
-#endif  // Z_FEATURE_MULTI_THREAD == 1
-
     // Initialize the read and write buffers
     uint16_t mtu = (zl->_mtu < param->_batch_size) ? zl->_mtu : param->_batch_size;
     size_t wbuf_size = mtu;
@@ -58,7 +42,8 @@ z_result_t _z_unicast_transport_create(_z_transport_t *zt, _z_link_t *zl,
     // Check if a buffer failed to allocate
     if ((_z_wbuf_capacity(&ztu->_common._wbuf) != wbuf_size) || (_z_zbuf_capacity(&ztu->_common._zbuf) != zbuf_size)) {
         _Z_ERROR("Not enough memory to allocate transport buffers!");
-        _z_transport_common_clear(&ztu->_common);
+        _z_wbuf_clear(&ztu->_common._wbuf);
+        _z_zbuf_clear(&ztu->_common._zbuf);
         _Z_ERROR_RETURN(_Z_ERR_SYSTEM_OUT_OF_MEMORY);
     }
     // Set default SN resolution
@@ -75,7 +60,7 @@ z_result_t _z_unicast_transport_create(_z_transport_t *zt, _z_link_t *zl,
 
     ztu->_peers = _z_transport_peer_unicast_slist_new();
     ztu->_pending_peers = _z_pending_peers_null();
-    zt->_type = _Z_TRANSPORT_UNICAST_TYPE;
+    _z_transport_set_type(zt, _Z_TRANSPORT_UNICAST_TYPE);
     return _Z_RES_OK;
 }
 
@@ -312,7 +297,9 @@ z_result_t _z_unicast_transport_close(_z_transport_unicast_t *ztu, uint8_t reaso
 }
 
 void _z_unicast_transport_clear(_z_transport_unicast_t *ztu) {
+    _z_transport_peer_mutex_lock(&ztu->_common);
     _z_transport_peer_unicast_slist_free(&ztu->_peers);
+    _z_transport_peer_mutex_unlock(&ztu->_common);
     _z_pending_peers_clear(&ztu->_pending_peers);
     _z_transport_common_clear(
         &ztu->_common);  // free common in the very end, as peers might access the link data in common while being freed

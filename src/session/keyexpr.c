@@ -512,7 +512,7 @@ z_result_t _z_keyexpr_declare_prefix(const _z_session_rc_t *zs, _z_declared_keye
         return _Z_RES_OK;
     }
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 0
-    if (_Z_RC_IN_VAL(zs)->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE) {
+    if (_z_transport_is_multicast(&_Z_RC_IN_VAL(zs)->_tp)) {
         // Skip declaration since declaring a keyexpr without Z_FEATURE_MULTICAST_DECLARATIONS might generate unknown
         // key expression errors.
         return _Z_RES_OK;
