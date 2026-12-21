@@ -177,13 +177,13 @@ typedef struct {
  *
  * Members:
  *   bool auto_start_read_task: Deprecated, if Z_FEATURE_MULTI_THREAD is enabled background tasks are
- * now started automatically when session is created.
+ *     now started automatically when session is created.
  *   bool auto_start_lease_task: Deprecated, if Z_FEATURE_MULTI_THREAD is enabled background tasks are now started
- * automatically when session is created.
+ *     automatically when session is created.
  *   z_task_attr_t* executor_task_attributes: the attributes to pass to zenoh session executor thread running read,
- * lease, keep alive, join, connect and other tasks in the background (only when Z_FEATURE_MULTI_THREAD is enabled).
+ *     lease, keep alive, join, connect and other tasks in the background (only when Z_FEATURE_MULTI_THREAD is enabled).
  *   bool auto_start_admin_space: auto-start admin space after ``z_open()`` (default
- * false; only when admin space feature is enabled).
+ *     false; only when admin space feature is enabled).
  */
 typedef struct {
 #if Z_FEATURE_MULTI_THREAD == 1

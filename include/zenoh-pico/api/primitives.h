@@ -2474,7 +2474,7 @@ z_entity_global_id_t z_publisher_id(const z_loaned_publisher_t *publisher);
  * Parameters:
  *   publisher: A publisher to associate with matching listener.
  *   callback: A closure that will be called every time the matching status of the publisher changes (If last subscriber
- * disconnects or when the first subscriber connects).
+ *     disconnects or when the first subscriber connects).
  *
  * Return:
  *   ``0`` if execution was successful, ``negative value`` otherwise.
@@ -3358,8 +3358,8 @@ z_result_t zp_send_join(const z_loaned_session_t *zs, const zp_send_join_options
  *
  * Return:
  *   Returns ``false`` if there are no more tasks that can be executed immediately. This can only happen when
- * Z_RUNTIME_IDLE_READ_TASK_SLEEP is set to positive value; otherwise read tasks always reschedule immediately, and
- * ``true`` is always returned unless the session is closed.
+ *   Z_RUNTIME_IDLE_READ_TASK_SLEEP is set to positive value; otherwise read tasks always reschedule immediately, and
+ *   ``true`` is always returned unless the session is closed.
  */
 bool zp_spin_once(const z_loaned_session_t *zs);
 #endif
@@ -3398,8 +3398,8 @@ z_result_t z_cancellation_token_new(z_owned_cancellation_token_t *cancellation_t
  *   cancellation_token: Pointer to token to cancel.
  *
  * Return:
- *   ``0`` in case of success (in this case all pending operations are guaranteed to be cancelled or terminated),
- * ``negative error value`` otherwise.
+ *   ``0`` in case of success (all pending operations are cancelled or terminated and their drop callbacks have
+ *   returned), ``negative error value`` otherwise.
  *
  * .. warning:: This API has been marked as unstable: it works as advertised, but it may be changed in a future release.
  */
@@ -3413,7 +3413,7 @@ z_result_t z_cancellation_token_cancel(z_loaned_cancellation_token_t *cancellati
  *
  * Return:
  *   ``true`` if token was cancelled (i.e if :c:func:`z_cancellation_token_cancel` was called on it or one of its
- * clones), ``false`` otherwise.
+ *   clones), ``false`` otherwise.
  *
  * .. warning:: This API has been marked as unstable: it works as advertised, but it may be changed in a future release.
  */

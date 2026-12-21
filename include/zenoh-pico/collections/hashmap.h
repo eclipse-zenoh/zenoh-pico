@@ -45,7 +45,7 @@ typedef struct {
  * A hashmap with generic keys.
  *
  * Members:
- *    size_t _capacity: the number of buckets available in the hashmap
+ *   size_t _capacity: the number of buckets available in the hashmap
  *   _z_list_t **_vals: the linked list containing the values
  *   z_element_hash_f _f_hash: the hash function used to hash keys
  *   z_element_eq_f _f_equals: the function used to compare keys for equality
