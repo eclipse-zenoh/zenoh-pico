@@ -616,8 +616,8 @@ z_result_t _z_query(const _z_session_rc_t *session, _z_optional_id_t querier_id,
     if (ret == _Z_RES_OK && remote_targets > 0) {
         _z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);
         _z_zenoh_message_t z_msg;
-        _z_n_msg_make_query(&z_msg, &wireexpr, &params, qid, Z_RELIABILITY_DEFAULT, consolidation, payload, encoding,
-                            timeout_ms, attachment, qos, source_info, implicit_anyke);
+        _z_n_msg_make_query(&z_msg, &wireexpr, &params, qid, Z_RELIABILITY_DEFAULT, target, consolidation, payload,
+                            encoding, timeout_ms, attachment, qos, source_info, implicit_anyke);
         ret = _z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, _z_n_qos_get_congestion_control(qos), NULL);
     }
 #if Z_FEATURE_LOCAL_QUERYABLE == 1
