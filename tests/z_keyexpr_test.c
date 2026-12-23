@@ -213,7 +213,7 @@ void test_includes(void) {
 void test_canonize(void) {
     // clang-format off
 
-#define N 31
+#define N 40
     const char *input[N] = {"greetings/hello/there",
                             "greetings/good/*/morning",
                             "greetings/*",
@@ -228,6 +228,12 @@ void test_canonize(void) {
                             "greetings/**/**/g/morning",
                             "greetings/**/**/m",
                             "greetings/**/*/**",
+                            "greetings/**/*/g/*",
+                            "**/*/@srv/*/*",
+                            "greetings/**/$*",
+                            "**/$*/hi",
+                            "**/a/*",
+                            "greetings/**/a/**",
                             "$*",
                             "$*$*",
                             "$*$*$*",
@@ -244,8 +250,17 @@ void test_canonize(void) {
                             "greetings/**/*/e?",
                             "greetings/**/*/e#",
                             "greetings/**/*/e$",
-                            "greetings/**/*/$e"};
+                            "greetings/**/*/$e",
+                            "greetings/#",
+                            "greetings/?",
+                            "greetings/$"};
     const zp_keyexpr_canon_status_t expected[N] = {Z_KEYEXPR_CANON_SUCCESS,
+                                                   Z_KEYEXPR_CANON_SUCCESS,
+                                                   Z_KEYEXPR_CANON_SUCCESS,
+                                                   Z_KEYEXPR_CANON_SUCCESS,
+                                                   Z_KEYEXPR_CANON_SUCCESS,
+                                                   Z_KEYEXPR_CANON_SUCCESS,
+                                                   Z_KEYEXPR_CANON_SUCCESS,
                                                    Z_KEYEXPR_CANON_SUCCESS,
                                                    Z_KEYEXPR_CANON_SUCCESS,
                                                    Z_KEYEXPR_CANON_SUCCESS,
@@ -275,6 +290,9 @@ void test_canonize(void) {
                                                    Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK,
                                                    Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK,
                                                    Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR,
+                                                   Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR,
+                                                   Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK,
+                                                   Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK,
                                                    Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR};
     const char *canonized[N] = {"greetings/hello/there",
                                 "greetings/good/*/morning",
@@ -290,6 +308,12 @@ void test_canonize(void) {
                                 "greetings/**/g/morning",
                                 "greetings/**/m",
                                 "greetings/*/**",
+                                "greetings/*/**/g/*",
+                                "*/**/@srv/*/*",
+                                "greetings/*/**",
+                                "*/**/hi",
+                                "**/a/*",
+                                "greetings/**/a/**",
                                 "*",
                                 "*",
                                 "*",
@@ -306,7 +330,10 @@ void test_canonize(void) {
                                 "greetings/**/*/e?",
                                 "greetings/**/*/e#",
                                 "greetings/**/*/e$",
-                                "greetings/**/*/$e"};
+                                "greetings/**/*/$e",
+                                "greetings/#",
+                                "greetings/?",
+                                "greetings/$"};
 
     // clang-format on
 
