@@ -73,6 +73,8 @@ static unsigned int __get_ip_from_iface(const char *iface, int sa_family, struct
 z_result_t _z_open_udp_multicast(_z_sys_net_socket_t *sock, const _z_sys_net_endpoint_t rep, _z_sys_net_endpoint_t *lep,
                                  uint32_t tout, const char *iface) {
     z_result_t ret = _Z_RES_OK;
+    // Not open until socket() succeeds, so that a failure here doesn't leave a descriptor 0 to close
+    sock->_fd = -1;
 
     struct sockaddr *lsockaddr = NULL;
     unsigned int addrlen = __get_ip_from_iface(iface, rep._iptcp->ai_family, &lsockaddr);
@@ -162,6 +164,8 @@ z_result_t _z_open_udp_multicast(_z_sys_net_socket_t *sock, const _z_sys_net_end
 z_result_t _z_listen_udp_multicast(_z_sys_net_socket_t *sock, const _z_sys_net_endpoint_t rep, uint32_t tout,
                                    const char *iface, const char *join) {
     z_result_t ret = _Z_RES_OK;
+    // Not open until socket() succeeds, so that a failure here doesn't leave a descriptor 0 to close
+    sock->_fd = -1;
 
     struct sockaddr *lsockaddr = NULL;
     unsigned int addrlen = __get_ip_from_iface(iface, rep._iptcp->ai_family, &lsockaddr);
