@@ -227,7 +227,11 @@ void _z_declare_data_copy(_z_declare_data_t *dst, const _z_declare_data_t *src) 
 }
 
 bool _z_declare_data_eq(const _z_declare_data_t *left, const _z_declare_data_t *right) {
-    return ((left->_id == right->_id) && (left->_type == right->_type));
+    return left->_peer == right->_peer && left->_id == right->_id && left->_type == right->_type;
+}
+
+static bool _z_declare_data_peer_eq(const _z_declare_data_t *left, const _z_declare_data_t *right) {
+    return left->_peer == right->_peer;
 }
 
 bool _z_session_interest_eq(const _z_session_interest_t *one, const _z_session_interest_t *two) {
@@ -343,25 +347,6 @@ static z_result_t _unsafe_z_register_declare(_z_session_t *zn, const _z_keyexpr_
     return _Z_RES_OK;
 }
 
-static _z_declare_data_t *_unsafe_z_get_declare(_z_session_t *zn, uint32_t id, uint8_t type) {
-    _z_declare_data_slist_t *xs = zn->_remote_declares;
-    _z_declare_data_t comp = {._key = _z_keyexpr_null(), ._id = id, ._type = type, ._complete = false};
-    while (xs != NULL) {
-        _z_declare_data_t *decl = _z_declare_data_slist_value(xs);
-        if (_z_declare_data_eq(&comp, decl)) {
-            return decl;
-        }
-        xs = _z_declare_data_slist_next(xs);
-    }
-    return NULL;
-}
-
-static z_result_t _unsafe_z_unregister_declare(_z_session_t *zn, uint32_t id, uint8_t type) {
-    _z_declare_data_t decl = {._key = _z_keyexpr_null(), ._id = id, ._type = type, ._complete = false};
-    zn->_remote_declares = _z_declare_data_slist_drop_first_filter(zn->_remote_declares, _z_declare_data_eq, &decl);
-    return _Z_RES_OK;
-}
-
 z_result_t _z_interest_process_declares(_z_session_t *zn, const _z_n_msg_declare_t *decl,
                                         _z_transport_peer_common_t *peer) {
     const _z_wireexpr_t *decl_key = NULL;
@@ -404,9 +389,10 @@ z_result_t _z_interest_process_declares(_z_session_t *zn, const _z_n_msg_declare
     _Z_CLEAN_RETURN_IF_ERR(_z_session_mutex_lock_if_open(zn), _z_keyexpr_clear(&key));
     msg.key = &key;
     // NOTE: it is possible that it is a redeclare of an existing entity - so we might need to update it
-    _z_declare_data_t *prev_decl = _unsafe_z_get_declare(zn, msg.id, decl_type);
-    if (prev_decl != NULL) {  // possible change in queryable completness
-        prev_decl->_complete = msg.is_complete;
+    _z_declare_data_t target = {._id = msg.id, ._type = decl_type, ._peer = peer};
+    _z_declare_data_slist_t *prev_decl = _z_declare_data_slist_find(zn->_remote_declares, _z_declare_data_eq, &target);
+    if (prev_decl != NULL) {  // possible change in queryable completeness
+        _z_declare_data_slist_value(prev_decl)->_complete = msg.is_complete;
     } else {
         // register new declare
         _unsafe_z_register_declare(zn, &key, msg.id, decl_type, msg.is_complete, peer);
@@ -459,15 +445,16 @@ z_result_t _z_interest_process_undeclares(_z_session_t *zn, const _z_declaration
     }
     _Z_RETURN_IF_ERR(_z_session_mutex_lock_if_open(zn));
     // Retrieve declare data
-    _z_declare_data_t *prev_decl = _unsafe_z_get_declare(zn, msg.id, decl_type);
+    _z_declare_data_t target = {._id = msg.id, ._type = decl_type, ._peer = peer};
+    _z_declare_data_slist_t *prev_decl = _z_declare_data_slist_find(zn->_remote_declares, _z_declare_data_eq, &target);
     if (prev_decl == NULL) {
         _z_session_mutex_unlock(zn);
-        _Z_ERROR_RETURN(_Z_ERR_MESSAGE_ZENOH_DECLARATION_UNKNOWN);
+        return _Z_RES_OK;  // The declaration may already have been removed on peer disconnect
     }
-    _z_session_interest_rc_slist_t *intrs =
-        __unsafe_z_get_interest_by_key_and_flags(zn, flags, &prev_decl->_key, _z_optional_id_make_none());
+    _z_session_interest_rc_slist_t *intrs = __unsafe_z_get_interest_by_key_and_flags(
+        zn, flags, &_z_declare_data_slist_value(prev_decl)->_key, _z_optional_id_make_none());
     // Remove declare
-    _unsafe_z_unregister_declare(zn, msg.id, decl_type);
+    zn->_remote_declares = _z_declare_data_slist_drop_first_filter(zn->_remote_declares, _z_declare_data_eq, &target);
     _z_session_mutex_unlock(zn);
 
     // Parse session_interest list
@@ -484,8 +471,20 @@ z_result_t _z_interest_process_undeclares(_z_session_t *zn, const _z_declaration
     return _Z_RES_OK;
 }
 
+// Unregister and flush update active cursors while callbacks run outside the session mutex
+typedef struct _z_interest_cursor_t {
+    _z_session_interest_rc_slist_t *next_interest;
+    struct _z_interest_cursor_t *next_cursor;
+} _z_interest_cursor_t;
+
 void _z_unregister_interest(_z_session_t *zn, _z_session_interest_rc_t *intr) {
     _z_session_mutex_lock(zn);
+    for (_z_interest_cursor_t *cursor = zn->_disconnect_cursors; cursor != NULL; cursor = cursor->next_cursor) {
+        if (cursor->next_interest != NULL &&
+            _z_session_interest_rc_eq(_z_session_interest_rc_slist_value(cursor->next_interest), intr)) {
+            cursor->next_interest = _z_session_interest_rc_slist_next(cursor->next_interest);
+        }
+    }
     zn->_local_interests =
         _z_session_interest_rc_slist_drop_first_filter(zn->_local_interests, _z_session_interest_rc_eq, intr);
     _z_session_mutex_unlock(zn);
@@ -494,12 +493,16 @@ void _z_unregister_interest(_z_session_t *zn, _z_session_interest_rc_t *intr) {
 void _z_interest_init(_z_session_t *zn) {
     _z_session_mutex_lock(zn);
     zn->_local_interests = NULL;
+    zn->_disconnect_cursors = NULL;
     zn->_remote_declares = NULL;
     _z_session_mutex_unlock(zn);
 }
 
 void _z_flush_interest(_z_session_t *zn) {
     _z_session_mutex_lock(zn);
+    for (_z_interest_cursor_t *cursor = zn->_disconnect_cursors; cursor != NULL; cursor = cursor->next_cursor) {
+        cursor->next_interest = NULL;
+    }
     _z_session_interest_rc_slist_free(&zn->_local_interests);
     _z_declare_data_slist_free(&zn->_remote_declares);
     _z_session_mutex_unlock(zn);
@@ -573,63 +576,37 @@ z_result_t _z_interest_process_interest(_z_session_t *zn, const _z_wireexpr_t *w
 }
 
 void _z_interest_peer_disconnected(_z_session_t *zn, _z_transport_peer_common_t *peer) {
-    // Clone session interest list
     if (_z_session_mutex_lock_if_open(zn) != _Z_RES_OK) {
         return;
     }
-    _z_session_interest_rc_slist_t *intrs = _z_session_interest_rc_slist_clone(zn->_local_interests);
-    _z_session_mutex_unlock(zn);
-
-    // Parse session_interest list
+    if (peer == NULL) {
+        _z_declare_data_slist_free(&zn->_remote_declares);
+    } else {
+        _z_declare_data_t target = {._peer = peer};
+        zn->_remote_declares =
+            _z_declare_data_slist_drop_all_filter(zn->_remote_declares, _z_declare_data_peer_eq, &target);
+    }
+    _z_interest_cursor_t cursor = {.next_interest = zn->_local_interests, .next_cursor = zn->_disconnect_cursors};
+    zn->_disconnect_cursors = &cursor;
     _z_interest_msg_t msg = {.id = 0, .type = _Z_INTEREST_MSG_TYPE_CONNECTION_DROPPED};
-    _z_session_interest_rc_slist_t *xs = intrs;
-    while (xs != NULL) {
-        _z_session_interest_rc_t *intr = _z_session_interest_rc_slist_value(xs);
-        if (_Z_RC_IN_VAL(intr)->_callback != NULL) {
-            _Z_RC_IN_VAL(intr)->_callback(&msg, peer, _Z_RC_IN_VAL(&_Z_RC_IN_VAL(intr)->_arg));
+    while (cursor.next_interest != NULL && !_z_session_is_closed(zn)) {
+        _z_session_interest_rc_t intr =
+            _z_session_interest_rc_clone(_z_session_interest_rc_slist_value(cursor.next_interest));
+        cursor.next_interest = _z_session_interest_rc_slist_next(cursor.next_interest);
+        _z_session_mutex_unlock(zn);
+        if (!_Z_RC_IS_NULL(&intr) && _Z_RC_IN_VAL(&intr)->_callback != NULL) {
+            _Z_RC_IN_VAL(&intr)->_callback(&msg, peer, _Z_RC_IN_VAL(&_Z_RC_IN_VAL(&intr)->_arg));
         }
-        xs = _z_session_interest_rc_slist_next(xs);
+        _z_session_interest_rc_drop(&intr);
+        _z_session_mutex_lock(zn);
     }
-    // Clean up
-    _z_session_interest_rc_slist_free(&intrs);
-}
-
-void _z_interest_replay_declare(_z_session_t *zn, _z_session_interest_t *interest) {
-    if (_z_session_mutex_lock_if_open(zn) != _Z_RES_OK) {
-        return;
+    // Overlapping walks can finish in any order
+    _z_interest_cursor_t **link = &zn->_disconnect_cursors;
+    while (*link != &cursor) {
+        link = &(*link)->next_cursor;
     }
-    _z_declare_data_slist_t *res_list = _z_declare_data_slist_clone(zn->_remote_declares);
+    *link = cursor.next_cursor;
     _z_session_mutex_unlock(zn);
-
-    _z_declare_data_slist_t *xs = res_list;
-    while (xs != NULL) {
-        _z_declare_data_t *res = _z_declare_data_slist_value(xs);
-        bool is_matching = _z_session_interest_is_aggregate(interest)
-                               ? _z_keyexpr_equals(&interest->_key, &res->_key)
-                               : _z_keyexpr_intersects(&interest->_key, &res->_key);
-        if (is_matching) {
-            _z_interest_msg_t msg = {0};
-            msg.key = &res->_key;
-            msg.is_complete = res->_complete;
-            msg.id = res->_id;
-            switch (res->_type) {
-                default:
-                    break;
-                case _Z_DECLARE_TYPE_QUERYABLE:
-                    msg.type = _Z_INTEREST_MSG_TYPE_DECL_QUERYABLE;
-                    break;
-                case _Z_DECLARE_TYPE_SUBSCRIBER:
-                    msg.type = _Z_INTEREST_MSG_TYPE_DECL_SUBSCRIBER;
-                    break;
-                case _Z_DECLARE_TYPE_TOKEN:
-                    msg.type = _Z_INTEREST_MSG_TYPE_DECL_TOKEN;
-                    break;
-            }
-            interest->_callback(&msg, res->_peer, _Z_RC_IN_VAL(&interest->_arg));
-        }
-        xs = _z_declare_data_slist_next(xs);
-    }
-    _z_declare_data_slist_free(&res_list);
 }
 
 #else

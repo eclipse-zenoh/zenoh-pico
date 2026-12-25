@@ -27,6 +27,7 @@
 #include "zenoh-pico/protocol/definitions/network.h"
 #include "zenoh-pico/protocol/definitions/transport.h"
 #include "zenoh-pico/protocol/iobuf.h"
+#include "zenoh-pico/session/interest.h"
 #include "zenoh-pico/session/utils.h"
 #include "zenoh-pico/system/common/platform.h"
 #include "zenoh-pico/transport/multicast/rx.h"
@@ -368,6 +369,33 @@ static z_result_t _z_multicast_handle_fragment(_z_transport_multicast_t *ztm, ui
     return ret;
 }
 
+static bool _z_multicast_same_peer_entry(const _z_transport_peer_multicast_t *left,
+                                         const _z_transport_peer_multicast_t *right) {
+    return left == right;
+}
+
+static void _z_multicast_remove_peer(_z_transport_multicast_t *ztm, _z_transport_peer_multicast_t *entry) {
+    _z_transport_peer_multicast_slist_t *removed = NULL;
+    ztm->_peers = _z_transport_peer_multicast_slist_extract_first_filter(ztm->_peers, &removed,
+                                                                         _z_multicast_same_peer_entry, entry);
+    _z_session_t *session = _z_transport_common_get_session(&ztm->_common);
+#if Z_FEATURE_CONNECTIVITY == 1
+    uint16_t mtu = 0;
+    bool is_streamed = false;
+    bool is_reliable = false;
+    _z_transport_get_link_properties(&ztm->_common, &mtu, &is_streamed, &is_reliable);
+#endif
+    _z_transport_peer_mutex_unlock(&ztm->_common);
+    _z_interest_peer_disconnected(session, &entry->common);
+#if Z_FEATURE_CONNECTIVITY == 1
+    _z_connectivity_peer_event_data_t disconnected_peer = {0};
+    _z_connectivity_peer_event_data_alias_from_common(&disconnected_peer, &entry->common);
+    _z_connectivity_peer_disconnected(session, &disconnected_peer, true, mtu, is_streamed, is_reliable);
+#endif
+    _z_transport_peer_multicast_slist_free(&removed);
+    _z_transport_peer_mutex_lock(&ztm->_common);
+}
+
 static z_result_t _z_multicast_handle_join_inner(_z_transport_multicast_t *ztm, _z_slice_t *addr, _z_t_msg_join_t *msg,
                                                  _z_transport_peer_multicast_t *entry) {
     // Check proto version
@@ -430,23 +458,7 @@ static z_result_t _z_multicast_handle_join_inner(_z_transport_multicast_t *ztm, 
         // Check representing capabilities
         if ((msg->_seq_num_res != Z_SN_RESOLUTION) || (msg->_req_id_res != Z_REQ_RESOLUTION) ||
             (msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {
-#if Z_FEATURE_CONNECTIVITY == 1
-            _z_connectivity_peer_event_data_t disconnected_peer = {0};
-            uint16_t mtu = 0;
-            bool is_streamed = false;
-            bool is_reliable = false;
-            _z_transport_get_link_properties(&ztm->_common, &mtu, &is_streamed, &is_reliable);
-            _z_connectivity_peer_event_data_copy_from_common(&disconnected_peer, &entry->common);
-#endif
-            // TODO: cleanup here should also be done on mappings/subs/etc...
-            _z_transport_peer_multicast_slist_drop_first_filter(ztm->_peers, _z_transport_peer_multicast_eq, entry);
-#if Z_FEATURE_CONNECTIVITY == 1
-            _z_transport_peer_mutex_unlock(&ztm->_common);
-            _z_connectivity_peer_disconnected(_z_transport_common_get_session(&ztm->_common), &disconnected_peer, true,
-                                              mtu, is_streamed, is_reliable);
-            _z_connectivity_peer_event_data_clear(&disconnected_peer);
-            _z_transport_peer_mutex_lock(&ztm->_common);
-#endif
+            _z_multicast_remove_peer(ztm, entry);
             return _Z_RES_OK;
         }
         // Update SNs
@@ -513,23 +525,7 @@ z_result_t _z_multicast_handle_transport_message(_z_transport_multicast_t *ztm, 
         case _Z_MID_T_CLOSE: {
             _Z_INFO("Closing connection as requested by the remote peer");
             if (entry != NULL) {
-#if Z_FEATURE_CONNECTIVITY == 1
-                _z_connectivity_peer_event_data_t disconnected_peer = {0};
-                uint16_t mtu = 0;
-                bool is_streamed = false;
-                bool is_reliable = false;
-                _z_transport_get_link_properties(&ztm->_common, &mtu, &is_streamed, &is_reliable);
-                _z_connectivity_peer_event_data_copy_from_common(&disconnected_peer, &entry->common);
-#endif
-                ztm->_peers = _z_transport_peer_multicast_slist_drop_first_filter(
-                    ztm->_peers, _z_transport_peer_multicast_eq, entry);
-#if Z_FEATURE_CONNECTIVITY == 1
-                _z_transport_peer_mutex_unlock(&ztm->_common);
-                _z_connectivity_peer_disconnected(_z_transport_common_get_session(&ztm->_common), &disconnected_peer,
-                                                  true, mtu, is_streamed, is_reliable);
-                _z_connectivity_peer_event_data_clear(&disconnected_peer);
-                _z_transport_peer_mutex_lock(&ztm->_common);
-#endif
+                _z_multicast_remove_peer(ztm, entry);
             }
             _z_t_msg_close_clear(&t_msg->_body._close);
             break;

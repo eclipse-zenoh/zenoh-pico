@@ -186,6 +186,7 @@ typedef struct _z_session_t {
     // Session interests
 #if Z_FEATURE_INTEREST == 1
     _z_session_interest_rc_slist_t *_local_interests;
+    struct _z_interest_cursor_t *_disconnect_cursors;
     _z_declare_data_slist_t *_remote_declares;
     struct _z_write_filter_registration_t *_write_filters;
 #endif
