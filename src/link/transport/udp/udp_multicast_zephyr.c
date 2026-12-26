@@ -18,18 +18,119 @@
 #if defined(ZP_PLATFORM_SOCKET_ZEPHYR) && (Z_FEATURE_LINK_UDP_MULTICAST == 1)
 
 #include <netdb.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/socket.h>
 
+#include "zenoh-pico/collections/string.h"
 #include "zenoh-pico/utils/logging.h"
 #include "zenoh-pico/utils/pointers.h"
 
+static z_result_t _z_udp_multicast_get_ifindex(const char *iface, int *ifindex) {
+    *ifindex = 0;
+    if (iface == NULL) {
+        return _Z_RES_OK;
+    }
+#if defined(CONFIG_NET_INTERFACE_NAME)
+    int idx = net_if_get_by_name(iface);
+    if (idx < 0) {
+        _Z_ERROR_LOG(_Z_ERR_GENERIC);
+        return _Z_ERR_GENERIC;
+    }
+    *ifindex = idx;
+    return _Z_RES_OK;
+#else
+    // Interface names are unavailable; fall back to the default interface.
+    _ZP_UNUSED(iface);
+    return _Z_RES_OK;
+#endif
+}
+
+#if defined(CONFIG_NET_IPV4)
+static z_result_t _z_udp_multicast_join_ipv4(int fd, const struct in_addr *group, int ifindex) {
+    struct ip_mreqn mreq;
+    (void)memset(&mreq, 0, sizeof(mreq));
+    mreq.imr_multiaddr = *group;
+    mreq.imr_ifindex = ifindex;
+    if (setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
+        _Z_ERROR_LOG(_Z_ERR_GENERIC);
+        return _Z_ERR_GENERIC;
+    }
+    return _Z_RES_OK;
+}
+#endif
+
+#if defined(CONFIG_NET_IPV6)
+static z_result_t _z_udp_multicast_join_ipv6(int fd, const struct in6_addr *group, int ifindex) {
+    struct ipv6_mreq mreq;
+    (void)memset(&mreq, 0, sizeof(mreq));
+    mreq.ipv6mr_multiaddr = *group;
+    mreq.ipv6mr_ifindex = ifindex;
+    if (setsockopt(fd, IPPROTO_IPV6, IPV6_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
+        _Z_ERROR_LOG(_Z_ERR_GENERIC);
+        return _Z_ERR_GENERIC;
+    }
+    return _Z_RES_OK;
+}
+#endif
+
+static z_result_t _z_udp_multicast_join_groups(int fd, int family, const char *join, int ifindex) {
+    z_result_t ret = _Z_RES_OK;
+    if (join == NULL) {
+        return ret;
+    }
+    char *joins = _z_str_clone(join);
+    if (joins == NULL) {
+        _Z_ERROR_LOG(_Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        return _Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    }
+    char *cursor = joins;
+    while ((ret == _Z_RES_OK) && (cursor != NULL)) {
+        char *separator = strchr(cursor, '|');
+        if (separator != NULL) {
+            *separator = '\0';
+        }
+#if defined(CONFIG_NET_IPV4)
+        if (family == AF_INET) {
+            struct in_addr group;
+            if (zsock_inet_pton(AF_INET, cursor, &group) != 1) {
+                _Z_ERROR_LOG(_Z_ERR_GENERIC);
+                ret = _Z_ERR_GENERIC;
+            } else {
+                ret = _z_udp_multicast_join_ipv4(fd, &group, ifindex);
+            }
+        } else
+#endif
+#if defined(CONFIG_NET_IPV6)
+            if (family == AF_INET6) {
+            struct in6_addr group;
+            if (zsock_inet_pton(AF_INET6, cursor, &group) != 1) {
+                _Z_ERROR_LOG(_Z_ERR_GENERIC);
+                ret = _Z_ERR_GENERIC;
+            } else {
+                ret = _z_udp_multicast_join_ipv6(fd, &group, ifindex);
+            }
+        } else
+#endif
+        {
+            _Z_ERROR_LOG(_Z_ERR_GENERIC);
+            ret = _Z_ERR_GENERIC;
+        }
+        cursor = (separator != NULL) ? (separator + 1) : NULL;
+    }
+    z_free(joins);
+    return ret;
+}
+
 z_result_t _z_open_udp_multicast(_z_sys_net_socket_t *sock, const _z_sys_net_endpoint_t rep, _z_sys_net_endpoint_t *lep,
                                  uint32_t tout, const char *iface) {
-    _ZP_UNUSED(iface);
-    z_result_t ret = _Z_RES_OK;
+    int ifindex = 0;
+    z_result_t ret = _z_udp_multicast_get_ifindex(iface, &ifindex);
+    if (ret != _Z_RES_OK) {
+        return ret;
+    }
 
     struct sockaddr *lsockaddr = NULL;
     unsigned int addrlen = 0;
@@ -90,6 +191,26 @@ z_result_t _z_open_udp_multicast(_z_sys_net_socket_t *sock, const _z_sys_net_end
                 ret = _Z_ERR_GENERIC;
             }
 
+#if defined(IP_MULTICAST_IF) && defined(CONFIG_NET_IPV4)
+            if ((ret == _Z_RES_OK) && (ifindex != 0) && (rep._iptcp->ai_family == AF_INET)) {
+                struct ip_mreqn mreq;
+                (void)memset(&mreq, 0, sizeof(mreq));
+                mreq.imr_ifindex = ifindex;
+                if (setsockopt(sock->_fd, IPPROTO_IP, IP_MULTICAST_IF, &mreq, sizeof(mreq)) < 0) {
+                    _Z_ERROR_LOG(_Z_ERR_GENERIC);
+                    ret = _Z_ERR_GENERIC;
+                }
+            }
+#endif
+#if defined(IPV6_MULTICAST_IF) && defined(CONFIG_NET_IPV6)
+            if ((ret == _Z_RES_OK) && (ifindex != 0) && (rep._iptcp->ai_family == AF_INET6)) {
+                if (setsockopt(sock->_fd, IPPROTO_IPV6, IPV6_MULTICAST_IF, &ifindex, sizeof(ifindex)) < 0) {
+                    _Z_ERROR_LOG(_Z_ERR_GENERIC);
+                    ret = _Z_ERR_GENERIC;
+                }
+            }
+#endif
+
             if (ret != _Z_RES_OK) {
                 zsock_close(sock->_fd);
                 sock->_fd = -1;
@@ -97,24 +218,35 @@ z_result_t _z_open_udp_multicast(_z_sys_net_socket_t *sock, const _z_sys_net_end
                 return ret;
             }
 
-            // Create lep endpoint
-            struct addrinfo *laddr = (struct addrinfo *)z_malloc(sizeof(struct addrinfo));
-            if (laddr == NULL) {
+            // Create lep endpoint from the locally assigned port. Use
+            // getaddrinfo() so that the endpoint can be released with
+            // freeaddrinfo() on every Zephyr socket backend.
+            char port_str[8];
+            uint16_t local_port = 0;
+            const char *local_host = NULL;
+            if (rep._iptcp->ai_family == AF_INET) {
+                local_port = ntohs(((struct sockaddr_in *)lsockaddr)->sin_port);
+                local_host = "0.0.0.0";
+            } else {
+                local_port = ntohs(((struct sockaddr_in6 *)lsockaddr)->sin6_port);
+                local_host = "::";
+            }
+            (void)snprintf(port_str, sizeof(port_str), "%u", (unsigned int)local_port);
+            struct addrinfo hints;
+            (void)memset(&hints, 0, sizeof(hints));
+            hints.ai_family = rep._iptcp->ai_family;
+            hints.ai_socktype = rep._iptcp->ai_socktype;
+            hints.ai_protocol = rep._iptcp->ai_protocol;
+            struct addrinfo *laddr = NULL;
+            if (getaddrinfo(local_host, port_str, &hints, &laddr) != 0) {
                 _Z_ERROR_LOG(_Z_ERR_GENERIC);
                 zsock_close(sock->_fd);
                 sock->_fd = -1;
                 z_free(lsockaddr);
                 return _Z_ERR_GENERIC;
             }
-
-            laddr->ai_flags = 0;
-            laddr->ai_family = rep._iptcp->ai_family;
-            laddr->ai_socktype = rep._iptcp->ai_socktype;
-            laddr->ai_protocol = rep._iptcp->ai_protocol;
-            laddr->ai_addrlen = addrlen;
-            laddr->ai_addr = lsockaddr;
-            laddr->ai_canonname = NULL;
-            laddr->ai_next = NULL;
+            z_free(lsockaddr);
+            lsockaddr = NULL;
             lep->_iptcp = laddr;
         } else {
             _Z_ERROR_LOG(_Z_ERR_GENERIC);
@@ -134,9 +266,11 @@ z_result_t _z_open_udp_multicast(_z_sys_net_socket_t *sock, const _z_sys_net_end
 
 z_result_t _z_listen_udp_multicast(_z_sys_net_socket_t *sock, const _z_sys_net_endpoint_t rep, uint32_t tout,
                                    const char *iface, const char *join) {
-    (void)iface;
-    (void)join;
-    z_result_t ret = _Z_RES_OK;
+    int ifindex = 0;
+    z_result_t ret = _z_udp_multicast_get_ifindex(iface, &ifindex);
+    if (ret != _Z_RES_OK) {
+        return ret;
+    }
 
     struct sockaddr *lsockaddr = NULL;
     unsigned int addrlen = 0;
@@ -197,43 +331,29 @@ z_result_t _z_listen_udp_multicast(_z_sys_net_socket_t *sock, const _z_sys_net_e
             ret = _Z_ERR_GENERIC;
         }
 
-        // FIXME: iface passed into the locator is being ignored
-        //        default if used instead
-        if (ret != _Z_RES_OK) {
-            struct net_if *ifa = NULL;
-            ifa = net_if_get_default();
-            if (ifa != NULL) {
-                // Join the multicast group
+        if (ret == _Z_RES_OK) {
+            // Join the primary multicast group on the requested interface.
 #if defined(CONFIG_NET_IPV4)
-                if (rep._iptcp->ai_family == AF_INET) {
-                    struct net_if_mcast_addr *mcast = NULL;
-                    mcast = net_if_ipv4_maddr_add(ifa, &((struct sockaddr_in *)rep._iptcp->ai_addr)->sin_addr);
-                    if (!mcast) {
-                        _Z_ERROR_LOG(_Z_ERR_GENERIC);
-                        ret = _Z_ERR_GENERIC;
-                    }
-                    net_if_ipv4_maddr_join(ifa, mcast);
-                } else
+            if (rep._iptcp->ai_family == AF_INET) {
+                ret = _z_udp_multicast_join_ipv4(sock->_fd, &((struct sockaddr_in *)rep._iptcp->ai_addr)->sin_addr,
+                                                 ifindex);
+            } else
 #endif
 #if defined(CONFIG_NET_IPV6)
-                    if (rep._iptcp->ai_family == AF_INET6) {
-                    struct net_if_mcast_addr *mcast = NULL;
-                    mcast = net_if_ipv6_maddr_add(ifa, &((struct sockaddr_in6 *)rep._iptcp->ai_addr)->sin6_addr);
-                    if (!mcast) {
-                        _Z_ERROR_LOG(_Z_ERR_GENERIC);
-                        ret = _Z_ERR_GENERIC;
-                    }
-                    net_if_ipv6_maddr_join(ifa, mcast);
-                } else
+                if (rep._iptcp->ai_family == AF_INET6) {
+                ret = _z_udp_multicast_join_ipv6(sock->_fd, &((struct sockaddr_in6 *)rep._iptcp->ai_addr)->sin6_addr,
+                                                 ifindex);
+            } else
 #endif
-                {
-                    _Z_ERROR_LOG(_Z_ERR_GENERIC);
-                    ret = _Z_ERR_GENERIC;
-                }
-            } else {
+            {
                 _Z_ERROR_LOG(_Z_ERR_GENERIC);
                 ret = _Z_ERR_GENERIC;
             }
+        }
+
+        // Join additional multicast groups listed in the join locator parameter.
+        if (ret == _Z_RES_OK) {
+            ret = _z_udp_multicast_join_groups(sock->_fd, rep._iptcp->ai_family, join, ifindex);
         }
 
         if (ret != _Z_RES_OK) {
@@ -253,39 +373,27 @@ z_result_t _z_listen_udp_multicast(_z_sys_net_socket_t *sock, const _z_sys_net_e
 void _z_close_udp_multicast(_z_sys_net_socket_t *sockrecv, _z_sys_net_socket_t *socksend,
                             const _z_sys_net_endpoint_t rep, const _z_sys_net_endpoint_t lep) {
     _ZP_UNUSED(lep);
-    if (sockrecv->_fd >= 0) {
-        // FIXME: iface passed into the locator is being ignored
-        //        default if used instead
-        struct net_if *ifa = NULL;
-        ifa = net_if_get_default();
-        if (ifa != NULL) {
-            struct net_if_mcast_addr *mcast = NULL;
+    if ((sockrecv->_fd >= 0) && (rep._iptcp != NULL)) {
+        // Drop the primary group membership. Close alone does not remove the
+        // group from the interface on the native Zephyr network stack.
 #if defined(CONFIG_NET_IPV4)
-            if (rep._iptcp->ai_family == AF_INET) {
-                mcast = net_if_ipv4_maddr_add(ifa, &((struct sockaddr_in *)rep._iptcp->ai_addr)->sin_addr);
-                if (mcast != NULL) {
-                    net_if_ipv4_maddr_leave(ifa, mcast);
-                    net_if_ipv4_maddr_rm(ifa, &((struct sockaddr_in *)rep._iptcp->ai_addr)->sin_addr);
-                } else {
-                    // Do nothing. The socket will be closed in any case.
-                }
-            } else
+        if (rep._iptcp->ai_family == AF_INET) {
+            struct ip_mreqn mreq;
+            (void)memset(&mreq, 0, sizeof(mreq));
+            mreq.imr_multiaddr = ((struct sockaddr_in *)rep._iptcp->ai_addr)->sin_addr;
+            (void)setsockopt(sockrecv->_fd, IPPROTO_IP, IP_DROP_MEMBERSHIP, &mreq, sizeof(mreq));
+        } else
 #endif
 #if defined(CONFIG_NET_IPV6)
-                if (rep._iptcp->ai_family == AF_INET6) {
-                mcast = net_if_ipv6_maddr_add(ifa, &((struct sockaddr_in6 *)rep._iptcp->ai_addr)->sin6_addr);
-                if (mcast != NULL) {
-                    net_if_ipv6_maddr_leave(ifa, mcast);
-                    net_if_ipv6_maddr_rm(ifa, &((struct sockaddr_in6 *)rep._iptcp->ai_addr)->sin6_addr);
-                } else {
-                    // Do nothing. The socket will be closed in any case.
-                }
-            } else
+            if (rep._iptcp->ai_family == AF_INET6) {
+            struct ipv6_mreq mreq;
+            (void)memset(&mreq, 0, sizeof(mreq));
+            mreq.ipv6mr_multiaddr = ((struct sockaddr_in6 *)rep._iptcp->ai_addr)->sin6_addr;
+            (void)setsockopt(sockrecv->_fd, IPPROTO_IPV6, IPV6_DROP_MEMBERSHIP, &mreq, sizeof(mreq));
+        } else
 #endif
-            {
-                // Do nothing. It must never not enter here.
-                // Required to be compliant with MISRA 15.7 rule
-            }
+        {
+            // Other address families never join a multicast group.
         }
     }
 
@@ -378,7 +486,12 @@ z_result_t _z_udp_multicast_endpoint_init_from_address(_z_sys_net_endpoint_t *ep
     return _z_udp_multicast_default_endpoint_init_from_address(ep, address);
 }
 
-void _z_udp_multicast_endpoint_clear(_z_sys_net_endpoint_t *ep) { _z_udp_multicast_default_endpoint_clear(ep); }
+void _z_udp_multicast_endpoint_clear(_z_sys_net_endpoint_t *ep) {
+    if (ep->_iptcp != NULL) {
+        freeaddrinfo(ep->_iptcp);
+        ep->_iptcp = NULL;
+    }
+}
 
 z_result_t _z_udp_multicast_open(_z_sys_net_socket_t *sock, const _z_sys_net_endpoint_t rep, _z_sys_net_endpoint_t *lep,
                                  uint32_t tout, const char *iface) {
