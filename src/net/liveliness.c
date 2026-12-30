@@ -130,6 +130,18 @@ z_result_t _z_undeclare_liveliness_token(_z_liveliness_token_t *token) {
 
 /**************** Liveliness Subscriber ****************/
 
+#if Z_FEATURE_SUBSCRIPTION == 1
+static bool _z_keyexpr_slist_contains(const _z_keyexpr_slist_t *list, const _z_keyexpr_t *key) {
+    const _z_keyexpr_slist_t *it = list;
+    while (it != NULL) {
+        if (_z_keyexpr_equals(_z_keyexpr_slist_value(it), key)) {
+            return true;
+        }
+        it = _z_keyexpr_slist_next(it);
+    }
+    return false;
+}
+
 z_result_t _z_liveliness_subscription_trigger_history(_z_session_t *zn, const _z_subscription_t *sub) {
     z_result_t ret = _Z_RES_OK;
 
@@ -143,29 +155,40 @@ z_result_t _z_liveliness_subscription_trigger_history(_z_session_t *zn, const _z
     // i.e. if they arrive during callback execution - they will only be delivered after initial history calls,
     // thus preventing potential declare/undeclare order inversion.
     // TODO: add support for local tokens
-    _z_keyexpr_intmap_iterator_t iter = _z_keyexpr_intmap_iterator_make(&zn->_remote_tokens);
-    while (_z_keyexpr_intmap_iterator_next(&iter)) {
-        if (_z_keyexpr_intersects(&sub->_key._inner, _z_keyexpr_intmap_iterator_value(&iter))) {
-            tokens_list = _z_keyexpr_slist_push(tokens_list, _z_keyexpr_intmap_iterator_value(&iter));
+    _z_remote_token_slist_t *it = zn->_remote_tokens;
+    while (it != NULL) {
+        const _z_keyexpr_t *tok_key = &_z_remote_token_slist_value(it)->_key;
+        if (_z_keyexpr_intersects(&sub->_key._inner, tok_key) && !_z_keyexpr_slist_contains(tokens_list, tok_key)) {
+            _z_keyexpr_slist_t *new_head = _z_keyexpr_slist_push_empty(tokens_list);
+            if (new_head == tokens_list) {
+                ret = _Z_ERR_SYSTEM_OUT_OF_MEMORY;
+                break;
+            }
+            tokens_list = new_head;
+            ret = _z_keyexpr_copy(_z_keyexpr_slist_value(tokens_list), tok_key);
+            if (ret != _Z_RES_OK) {
+                break;
+            }
         }
+        it = _z_remote_token_slist_next(it);
     }
     _z_session_mutex_unlock(zn);
 
-    _z_keyexpr_slist_t *pos = tokens_list;
-    while (pos != NULL) {
-        _z_sample_t s = _z_sample_null();
-        s.kind = Z_SAMPLE_KIND_PUT;
-        s.keyexpr._inner = _z_keyexpr_alias(_z_keyexpr_slist_value(pos));
-        sub->_callback(&s, sub->_arg);
-        _z_sample_clear(&s);
-        pos = _z_keyexpr_slist_next(pos);
+    if (ret == _Z_RES_OK) {
+        _z_keyexpr_slist_t *pos = tokens_list;
+        while (pos != NULL) {
+            _z_sample_t s = _z_sample_null();
+            s.kind = Z_SAMPLE_KIND_PUT;
+            s.keyexpr._inner = _z_keyexpr_alias(_z_keyexpr_slist_value(pos));
+            sub->_callback(&s, sub->_arg);
+            _z_sample_clear(&s);
+            pos = _z_keyexpr_slist_next(pos);
+        }
     }
     _z_keyexpr_slist_free(&tokens_list);
 
     return ret;
 }
-
-#if Z_FEATURE_SUBSCRIPTION == 1
 z_result_t _z_register_liveliness_subscriber(uint32_t *out_sub_id, const _z_session_rc_t *zn,
                                              const _z_declared_keyexpr_t *keyexpr,
                                              _z_closure_sample_callback_t callback, _z_drop_handler_t dropper,

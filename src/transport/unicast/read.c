@@ -24,6 +24,7 @@
 #include "zenoh-pico/protocol/codec/transport.h"
 #include "zenoh-pico/runtime/runtime.h"
 #include "zenoh-pico/session/interest.h"
+#include "zenoh-pico/session/liveliness.h"
 #include "zenoh-pico/transport/common/rx.h"
 #include "zenoh-pico/transport/transport.h"
 #include "zenoh-pico/transport/unicast/lease.h"
@@ -297,11 +298,14 @@ static int _z_unicast_peer_read(_z_transport_unicast_t *ztu, _z_transport_peer_u
     return _Z_UNICAST_PEER_READ_STATUS_OK;
 }
 
+static bool _z_unicast_same_peer_entry(const _z_transport_peer_unicast_t *left,
+                                       const _z_transport_peer_unicast_t *right) {
+    return left == right;
+}
+
 static z_result_t _zp_unicast_process_peer_event(_z_transport_unicast_t *ztu) {
     _z_transport_peer_mutex_lock(&ztu->_common);
     _z_transport_peer_unicast_slist_t *curr_list = ztu->_peers;
-    _z_transport_peer_unicast_slist_t *prev = NULL;
-    _z_transport_peer_unicast_slist_t *prev_drop = NULL;
     size_t to_read = 0;
     while (curr_list != NULL) {
         bool drop_peer = false;
@@ -319,27 +323,26 @@ static z_result_t _zp_unicast_process_peer_event(_z_transport_unicast_t *ztu) {
                         // Failed to process, drop peer
                         _Z_ERROR("Dropping peer due to processing error");
                         drop_peer = true;
-                        prev_drop = prev;
                         break;
                     } else if (curr_peer->flow_state != _Z_FLOW_STATE_READY) {
                         // Process remaining data
                         size_t extra_data = _z_zbuf_len(&ztu->_common._zbuf);
                         if (extra_data > 0) {
-                            _Z_RETURN_IF_ERR(_z_unicast_handle_remaining_data(ztu, curr_peer, extra_data, &to_read,
-                                                                              &message_to_process));
+                            z_result_t rem_ret = _z_unicast_handle_remaining_data(ztu, curr_peer, extra_data, &to_read,
+                                                                                  &message_to_process);
+                            if (rem_ret != _Z_RES_OK) {
+                                _z_transport_peer_mutex_unlock(&ztu->_common);
+                                return rem_ret;
+                            }
                         }
                     }
                 } while (message_to_process);
             } else if (res == _Z_UNICAST_PEER_READ_STATUS_SOCKET_CLOSED) {
                 drop_peer = true;
-                prev_drop = prev;
             } else if (res == _Z_UNICAST_PEER_READ_STATUS_CRITICAL_ERROR) {
+                _z_transport_peer_mutex_unlock(&ztu->_common);
                 _Z_ERROR_RETURN(_Z_ERR_SYSTEM_OUT_OF_MEMORY);
             }
-        }
-        // Update previous only if current node is not dropped
-        if (!drop_peer) {
-            prev = curr_list;
         }
         // Progress list
         curr_list = _z_transport_peer_unicast_slist_next(curr_list);
@@ -347,27 +350,31 @@ static z_result_t _zp_unicast_process_peer_event(_z_transport_unicast_t *ztu) {
         if (drop_peer) {
             _Z_DEBUG("Dropping peer");
             _z_session_t *zs = _z_transport_common_get_session(&ztu->_common);
+            _z_transport_peer_unicast_slist_t *removed = NULL;
+            ztu->_peers = _z_transport_peer_unicast_slist_extract_first_filter(ztu->_peers, &removed,
+                                                                               _z_unicast_same_peer_entry, curr_peer);
 #if Z_FEATURE_CONNECTIVITY == 1
-            _z_connectivity_peer_event_data_t disconnected_peer = {0};
             uint16_t mtu = 0;
             bool is_streamed = false;
             bool is_reliable = false;
             _z_transport_get_link_properties(&ztu->_common, &mtu, &is_streamed, &is_reliable);
-            _z_connectivity_peer_event_data_copy_from_common(&disconnected_peer, &curr_peer->common);
 #endif
-            _z_interest_peer_disconnected(zs, &curr_peer->common);
-            ztu->_peers = _z_transport_peer_unicast_slist_drop_element(ztu->_peers, prev_drop);
-#if Z_FEATURE_CONNECTIVITY == 1
             _z_transport_peer_mutex_unlock(&ztu->_common);
-            _z_connectivity_peer_disconnected(zs, &disconnected_peer, false, mtu, is_streamed, is_reliable);
-            _z_connectivity_peer_event_data_clear(&disconnected_peer);
+            if (removed != NULL) {
+                _z_transport_peer_unicast_t *dropped_peer = _z_transport_peer_unicast_slist_value(removed);
+                _z_liveliness_peer_disconnected(zs, &dropped_peer->common);
+                _z_interest_peer_disconnected(zs, &dropped_peer->common);
+#if Z_FEATURE_CONNECTIVITY == 1
+                _z_connectivity_peer_event_data_t disconnected_peer = {0};
+                _z_connectivity_peer_event_data_alias_from_common(&disconnected_peer, &dropped_peer->common);
+                _z_connectivity_peer_disconnected(zs, &disconnected_peer, false, mtu, is_streamed, is_reliable);
+#endif
+                _z_transport_peer_unicast_slist_free(&removed);
+            }
             _z_transport_peer_mutex_lock(&ztu->_common);
             curr_list = ztu->_peers;
-            prev = NULL;
-            prev_drop = NULL;
             _z_zbuf_reset(&ztu->_common._zbuf);
             continue;
-#endif
         }
         _z_zbuf_reset(&ztu->_common._zbuf);
     }

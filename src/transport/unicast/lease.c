@@ -51,6 +51,7 @@ static void _zp_unicast_report_disconnected_peers(_z_transport_unicast_t *ztu,
     while (it != NULL) {
         _z_transport_peer_unicast_t *peer = _z_transport_peer_unicast_slist_value(it);
         _Z_INFO("Deleting peer because it has expired after %zums", ztu->_common._lease);
+        _z_liveliness_peer_disconnected(zs, &peer->common);
         _z_interest_peer_disconnected(zs, &peer->common);
 #if Z_FEATURE_CONNECTIVITY == 1
         _z_connectivity_peer_event_data_t disconnected_peer = {0};
