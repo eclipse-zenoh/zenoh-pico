@@ -184,22 +184,28 @@ static z_result_t _z_unicast_handle_fragment_inner(_z_transport_unicast_t *ztu, 
         }
     }
     // Check consecutive SN
-    if (!consecutive && _z_wbuf_len(dbuf) > 0) {
+    if (!consecutive && (*dbuf_state != _Z_DBUF_STATE_NULL)) {
         _z_wbuf_clear(dbuf);
         *dbuf_state = _Z_DBUF_STATE_NULL;
-        _Z_INFO("Defragmentation buffer dropped because non-consecutive fragments received");
-        return _Z_RES_OK;
+        if (!_Z_PATCH_HAS_FRAGMENT_MARKERS(peer->common._patch) || !msg->first) {
+            _Z_INFO("Defragmentation buffer dropped because non-consecutive fragments received");
+            return _Z_RES_OK;
+        }
     }
     // Handle fragment markers
     if (_Z_PATCH_HAS_FRAGMENT_MARKERS(peer->common._patch)) {
         if (msg->first) {
-            _z_wbuf_reset(dbuf);
-        } else if (_z_wbuf_len(dbuf) == 0) {
+            if (*dbuf_state != _Z_DBUF_STATE_NULL) {
+                _z_wbuf_reset(dbuf);
+                *dbuf_state = _Z_DBUF_STATE_INIT;
+            }
+        } else if (*dbuf_state == _Z_DBUF_STATE_NULL) {
             _Z_INFO("First fragment received without the start marker");
             return _Z_RES_OK;
         }
         if (msg->drop) {
-            _z_wbuf_reset(dbuf);
+            _z_wbuf_clear(dbuf);
+            *dbuf_state = _Z_DBUF_STATE_NULL;
             return _Z_RES_OK;
         }
     }
@@ -207,6 +213,7 @@ static z_result_t _z_unicast_handle_fragment_inner(_z_transport_unicast_t *ztu, 
     if (*dbuf_state == _Z_DBUF_STATE_NULL) {
         *dbuf = _z_wbuf_make(Z_FRAG_MAX_SIZE, false);
         if (_z_wbuf_capacity(dbuf) != Z_FRAG_MAX_SIZE) {
+            _z_wbuf_clear(dbuf);
             _Z_ERROR("Not enough memory to allocate transport defragmentation buffer");
             _Z_ERROR_RETURN(_Z_ERR_SYSTEM_OUT_OF_MEMORY);
         }
@@ -215,9 +222,9 @@ static z_result_t _z_unicast_handle_fragment_inner(_z_transport_unicast_t *ztu, 
     // Process fragment data
     if (*dbuf_state == _Z_DBUF_STATE_INIT) {
         // Check overflow
-        if ((_z_wbuf_len(dbuf) + msg->_payload.len) > Z_FRAG_MAX_SIZE) {
+        if (msg->_payload.len > (Z_FRAG_MAX_SIZE - _z_wbuf_len(dbuf))) {
             *dbuf_state = _Z_DBUF_STATE_OVERFLOW;
-        } else {
+        } else if (msg->_payload.len > 0) {
             // Fill buffer
             _z_wbuf_write_bytes(dbuf, msg->_payload.start, 0, msg->_payload.len);
         }
