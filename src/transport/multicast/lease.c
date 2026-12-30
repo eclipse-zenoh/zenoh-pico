@@ -19,6 +19,7 @@
 #include "zenoh-pico/config.h"
 #include "zenoh-pico/runtime/runtime.h"
 #include "zenoh-pico/session/interest.h"
+#include "zenoh-pico/session/liveliness.h"
 #include "zenoh-pico/session/query.h"
 #include "zenoh-pico/session/utils.h"
 #include "zenoh-pico/transport/multicast/lease.h"
@@ -124,6 +125,7 @@ static void _zp_multicast_report_disconnected_events(_z_transport_multicast_t *z
     while (it != NULL) {
         _z_transport_peer_multicast_t *peer = _z_transport_peer_multicast_slist_value(it);
         _Z_INFO("Deleting peer because it has expired after %zums", peer->_lease);
+        _z_liveliness_peer_disconnected(s, &peer->common);
         _z_interest_peer_disconnected(s, &peer->common);
 #if Z_FEATURE_CONNECTIVITY == 1
         _z_connectivity_peer_event_data_t disconnected_peer = {0};

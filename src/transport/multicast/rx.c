@@ -28,6 +28,7 @@
 #include "zenoh-pico/protocol/definitions/transport.h"
 #include "zenoh-pico/protocol/iobuf.h"
 #include "zenoh-pico/session/interest.h"
+#include "zenoh-pico/session/liveliness.h"
 #include "zenoh-pico/session/utils.h"
 #include "zenoh-pico/system/common/platform.h"
 #include "zenoh-pico/transport/multicast/rx.h"
@@ -386,6 +387,7 @@ static void _z_multicast_remove_peer(_z_transport_multicast_t *ztm, _z_transport
     _z_transport_get_link_properties(&ztm->_common, &mtu, &is_streamed, &is_reliable);
 #endif
     _z_transport_peer_mutex_unlock(&ztm->_common);
+    _z_liveliness_peer_disconnected(session, &entry->common);
     _z_interest_peer_disconnected(session, &entry->common);
 #if Z_FEATURE_CONNECTIVITY == 1
     _z_connectivity_peer_event_data_t disconnected_peer = {0};
